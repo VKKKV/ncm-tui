@@ -7,22 +7,19 @@ use super::theme::{BOLD, MUTED, RED, TEXT, clean, time};
 use super::{View, take_cols};
 use crate::model::BackendStatus;
 
-fn backend(status: &BackendStatus) -> (&str, &str, Style) {
+fn backend(status: &BackendStatus) -> (&str, Style) {
     match status {
-        BackendStatus::Checking => ("◌", "checking", MUTED),
-        BackendStatus::Ready => ("●", "ncm-cli", TEXT),
-        BackendStatus::Demo => ("●", "demo", TEXT),
-        BackendStatus::Setup(_) => ("●", "setup required", RED),
-        BackendStatus::Error(_) => ("●", "backend error", RED),
+        BackendStatus::Checking => ("checking", MUTED),
+        BackendStatus::Ready => ("ncm-cli", TEXT),
+        BackendStatus::Demo => ("demo", TEXT),
+        BackendStatus::Setup(_) => ("setup required", RED),
+        BackendStatus::Error(_) => ("backend error", RED),
     }
 }
 
 pub(super) fn top(frame: &mut Frame, area: Rect, status: &BackendStatus) {
-    let (dot, _, style) = backend(status);
-    let device = Line::from(vec![
-        Span::styled(dot, style),
-        Span::styled(" ncm-cli", MUTED),
-    ]);
+    let (backend, style) = backend(status);
+    let device = Line::from(vec![Span::styled(backend, style)]);
     let device_width = device.width() as u16;
     if area.width <= device_width {
         frame.render_widget(device, area);
@@ -55,7 +52,6 @@ pub(super) fn bottom(frame: &mut Frame, area: Rect, view: &View<'_>) {
         editor(frame, area, view.mode, buffer, cursor);
         return;
     }
-    let (dot, backend, style) = backend(view.status);
     let playing = if view.buffering {
         "buffering"
     } else if view.playback.playing {
@@ -89,7 +85,6 @@ pub(super) fn bottom(frame: &mut Frame, area: Rect, view: &View<'_>) {
             clean(view.mode),
             RED.add_modifier(ratatui::style::Modifier::BOLD),
         ),
-        Span::styled(format!("  {dot} {backend}"), style),
         Span::styled(pending, MUTED),
     ];
     if area.width < 55 {

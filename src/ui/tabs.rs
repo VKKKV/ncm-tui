@@ -3,7 +3,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 
-use super::theme::{BOLD, DIM_RED, MUTED, RED};
+use super::theme::{BOLD, MUTED, RED};
 use super::{View, row};
 
 const TABS: [&str; 5] = ["now", "search", "queue", "lists", "help"];
@@ -32,14 +32,11 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, view: &View<'_>, horizontal: b
             spans.push(Span::styled(tab, style));
         } else {
             let marker = if focused { "›" } else { " " };
-            let stub = if active { "──" } else { "─ " };
             frame.render_widget(
                 Line::from(vec![
                     Span::styled(marker, BOLD),
                     Span::styled(format!("{number}  "), MUTED),
                     Span::styled(format!("{label:>13}"), style),
-                    Span::raw(" "),
-                    Span::styled(stub, if active { DIM_RED } else { MUTED }),
                 ]),
                 row(area, index as u16),
             );

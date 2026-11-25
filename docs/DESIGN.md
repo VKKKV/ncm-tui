@@ -65,20 +65,19 @@ Minimum useful size: 100×30. At 120×36 the layout is:
 ```text
 keys  j/k row  h/l pane  / search  ? all                         ncm-cli
 ──────────────────────────────────────────────────────────────────────────
- 1 now    ────     NOW PLAYING                         ALBUM
- 2 search   ─      晴天                                ┌──────────┐
+ 1 now            NOW PLAYING                         ALBUM
+ 2 search         晴天                                ┌──────────┐
  3 queue            周杰伦 · 叶惠美 · 2003             │  cover   │
- 4 lists            ─────────────────────────────      └──────────┘
+ 4 lists                                              └──────────┘
  5 help             ━━━━━━━━━━━╸────────────  1:24     PLAYLIST
                     lyrics line                         ┌──────────┐
                     next lyric line                     │  cover   │
                                                        └──────────┘
-NORMAL  ● ncm-cli  playing  03/12  1:24/4:27  100%  ? help
+NORMAL  playing  03/12  1:24/4:27  100%  ? help
 ```
 
 - Left rail: 22 cells. Vertical tabs, right-aligned labels, number gutter on the left.
-  Active row: label red, trailing 2-cell stub red and extended. Inactive: muted grey,
-  short grey stub. This is the blog rail turned vertical.
+  Active row: label red. Inactive: muted grey. No trailing rule or stub.
 - Center: flexible, min 40 cells. One column, no border. `NOW PLAYING` micro-label in
   uppercase muted mono, then track title, artist · album, a thin progress rule, and
   lyrics (current line bright, neighbours muted). Search/Queue/Lists/Help replace the
@@ -88,9 +87,11 @@ NORMAL  ● ncm-cli  playing  03/12  1:24/4:27  100%  ? help
   pixel). If a cover URL is missing or still loading, draw a deterministic procedural
   cover from a hash of the title/playlist name; never leave the panel empty.
 - Top keybar: 1 row, muted uppercase, keycaps with a thin border (use `[j]` style if
-  box-drawing keycaps get noisy). Right side shows backend name and a status dot.
-- Bottom statusline: `NORMAL`/`SEARCH`/`COMMAND` mode, backend status, queue position,
-  elapsed/total, volume, `? help`. Use red only for the active mode and errors.
+  box-drawing keycaps get noisy). Right side shows the backend name only; setup and
+  error states replace the name with their status text.
+- Bottom statusline: `NORMAL`/`SEARCH`/`COMMAND` mode, queue position, elapsed/total,
+  volume, `? help`. Backend health stays in the top bar, not duplicated here. Use red
+  only for the active mode and errors.
 
 Responsive rule: below 100 columns hide the right cover panel and move a 12-row cover
 under the title; below 80 columns use a single column with a horizontal tab row. The

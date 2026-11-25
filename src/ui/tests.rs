@@ -86,8 +86,9 @@ fn wide_frame_shows_playback_and_repeatable_truecolor_covers() {
     view.pending = true;
     let screen = snapshot(120, 36, &view);
     assert!(line(&screen, 0, 0, 120).starts_with("KEYS"));
-    assert!(line(&screen, 0, 0, 120).ends_with("● ncm-cli"));
-    assert!(line(&screen, 2, 0, 22).contains("now ──"));
+    assert!(line(&screen, 0, 0, 120).ends_with("demo"));
+    assert!(line(&screen, 2, 0, 22).contains("now"));
+    assert!(!line(&screen, 2, 0, 22).contains("─"));
     assert!(line(&screen, 2, 22, 64).contains("NOW PLAYING"));
     assert!(line(&screen, 3, 22, 64).contains("晴"));
     assert!(line(&screen, 6, 22, 64).contains("━"));
@@ -106,8 +107,7 @@ fn wide_frame_shows_playback_and_repeatable_truecolor_covers() {
         ));
     }
     assert!(
-        line(&screen, 35, 0, 120)
-            .contains("NORMAL  ● demo  …  playing  03/12  1:24/4:27  100%  ? help")
+        line(&screen, 35, 0, 120).contains("NORMAL  …  playing  03/12  1:24/4:27  100%  ? help")
     );
     assert_eq!(screen, snapshot(120, 36, &view));
 }
