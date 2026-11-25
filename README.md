@@ -40,17 +40,17 @@ creates `target/release/ncm-tui`.
 
 ## Default keys
 
-| Keys | Action |
-| --- | --- |
-| `gt` / `gT`, `Tab` / `Shift+Tab`, `1`–`5` | Cycle tabs or jump directly |
-| `h` / `l`, `j` / `k`, `Enter` | Focus rail/main, move selection, open or play |
-| `g` / `G`, `Ctrl+u` / `Ctrl+d` | First/last row, half-page up/down |
-| `/`, `:`, `Esc` | Search, command line, cancel |
-| `Space`, `[` / `]`, `+` / `-`, `Left` / `Right` | Pause/resume, previous/next, volume, seek 5 s |
-| `a`, `x`, `y` / `Enter`, `n` / `Esc` | Append song, prompt for clearing queue, confirm or cancel |
-| `d`, `u` | Refresh daily recommendations and favorites in Lists |
-| `A`, `f`, `Esc` | Open current track's album, favorite the open album, leave album view |
-| `r`, `?`, `q` | Refresh, Help, quit |
+| Keys                                            | Action                                                                |
+| ----------------------------------------------- | --------------------------------------------------------------------- |
+| `gt` / `gT`, `Tab` / `Shift+Tab`, `1`–`5`       | Cycle tabs or jump directly                                           |
+| `h` / `l`, `j` / `k`, `Enter`                   | Focus rail/main, move selection, open or play                         |
+| `g` / `G`, `Ctrl+u` / `Ctrl+d`                  | First/last row, half-page up/down                                     |
+| `/`, `:`, `Esc`                                 | Search, command line, cancel                                          |
+| `Space`, `[` / `]`, `+` / `-`, `Left` / `Right` | Pause/resume, previous/next, volume, seek 5 s                         |
+| `a`, `x`, `y` / `Enter`, `n` / `Esc`            | Append song, prompt for clearing queue, confirm or cancel             |
+| `d`, `u`                                        | Refresh daily recommendations and favorites in Lists                  |
+| `A`, `f`, `Esc`                                 | Open current track's album, favorite the open album, leave album view |
+| `r`, `?`, `q`                                   | Refresh, Help, quit                                                   |
 
 `g` waits for `t` or `T` for one sequence timeout before jumping to the first row. To use a row
 count that starts with `1`–`5`, prefix it with `0` (`03j` moves three rows).
@@ -87,12 +87,12 @@ the TUI still has no user-editable configuration.
 
 Playback rules for lists are fixed:
 
-| Source | Mode |
-| --- | --- |
-| Daily recommendations | sequential, then liked playlist shuffle |
-| Liked playlist (`user favorite`) | shuffle |
-| Saved playlists (`playlist collected`) | sequential |
-| Saved albums (`album collected`, with fallbacks) | sequential |
+| Source                                           | Mode                                    |
+| ------------------------------------------------ | --------------------------------------- |
+| Daily recommendations                            | sequential, then liked playlist shuffle |
+| Liked playlist (`user favorite`)                 | shuffle                                 |
+| Saved playlists (`playlist collected`)           | sequential                              |
+| Saved albums (`album collected`, with fallbacks) | sequential                              |
 
 Saved albums fall back to `user albums` and `album list` when
 `album collected` is unavailable. Sequential sources call `mode list` when the
