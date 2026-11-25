@@ -16,7 +16,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, view: &View<'_>) {
         2 => ("QUEUE", "[x] clear", "Queue is empty"),
         3 => (
             "LISTS",
-            "[d] daily  [u] favorites  [/] search",
+            "[d] daily  [u] favorites  Enter play",
             "No lists or recommendations",
         ),
         _ => ("", "", "No results"),
@@ -131,6 +131,10 @@ const KEYMAP: &[&str] = &[
     "/  Search (playlist in Lists)",
     ":   Command · Esc   Cancel",
     "Space   Toggle playback",
+    "Daily first: sequential",
+    "Daily finish: liked shuffle",
+    "Liked playlist: shuffle",
+    "Saved lists: sequential",
     "[ / ]   Previous/next track",
     "Left/Right   Seek −/+",
     "+/-   Adjust volume",
@@ -144,6 +148,7 @@ const COMMANDS: &[&str] = &[
     ":play  :pause  :next  :prev",
     ":seek <seconds>  :vol <n>",
     ":search <q>  :playlist <query>",
+    ":daily  :liked  :library",
     ":setup  :login",
 ];
 

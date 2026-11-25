@@ -59,7 +59,38 @@ an available song or playlist to play it. A dimmed song is unavailable.
 
 Commands include `:q`, `:tab <1–5>`, `:play`, `:pause`, `:next`, `:prev`,
 `:vol <0–100>`, `:seek <seconds>`, `:search <query>`, `:playlist <query>`,
-`:login`, `:setup`, and `:refresh`.
+`:daily`, `:liked`, `:library`, `:login`, `:setup`, and `:refresh`.
+
+## Daily and collection playback rules
+
+On the first launch of a local calendar day, the TUI forces the daily
+recommendations into sequential order, rebuilds the playback queue with all
+daily tracks, and starts the first one. When the last daily track finishes, it
+switches to the user's liked playlist in shuffle mode. The "first launch today"
+marker lives under `$XDG_STATE_HOME/ncm-tui/last-daily` (default
+`~/.local/state/ncm-tui/last-daily`). It is runtime state, not a settings file;
+the TUI still has no user-editable configuration.
+
+Playback rules for lists are fixed:
+
+| Source | Mode |
+| --- | --- |
+| Daily recommendations | sequential, then liked playlist shuffle |
+| Liked playlist (`user favorite`) | shuffle |
+| Saved playlists (`playlist collected`) | sequential |
+| Saved albums (`album collected`, with fallbacks) | sequential |
+
+The adapter calls `mode list` / `mode random` when the installed command tree
+provides them. Saved albums fall back to `user albums` and `album list` when
+`album collected` is unavailable. If `mode random` is missing, a liked-playlist
+start fails with an explicit error instead of silently using sequential order.
+If a sequential `mode` command is missing, queue order and `play --playlist`
+still provide the sequential behavior.
+
+The daily-to-liked handoff watches the final daily track. It does not trigger
+when an earlier daily track ends. A manual track change during the daily queue
+cancels the handoff; the next launch will not force daily again on the same day
+because the marker is written when the daily playback starts.
 
 ## Vim keymap bridge
 

@@ -11,10 +11,11 @@ use std::{
 use serde_json::Value;
 
 use super::{Backend, Error, Reply, Request, json};
-use crate::model::BackendStatus;
+use crate::model::{Album, BackendStatus, PlayMode, Playlist, Track};
 
 const STATE_TIMEOUT: Duration = Duration::from_secs(4);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
+const BULK_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_OUTPUT: usize = 8 * 1024 * 1024;
 
 pub struct NcmCli {
@@ -194,6 +195,190 @@ impl NcmCli {
         }
     }
 
+    fn saved_albums(&mut self, deadline: Instant) -> Result<Value, Error> {
+        let candidates: [(&'static str, &[&str]); 3] = [
+            ("album collected", &["album", "collected"]),
+            ("user albums", &["user", "albums"]),
+            ("album list", &["album", "list"]),
+        ];
+        for (operation, args) in candidates {
+            match self.request(operation, args, Some("List saved albums"), deadline) {
+                Ok(value) => return Ok(value),
+                Err(Error::Unsupported(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(Error::Unsupported(
+            "album collected (saved albums)".to_owned(),
+        ))
+    }
+
+    fn playlist_tracks(&mut self, list: &Playlist, deadline: Instant) -> Result<Vec<Track>, Error> {
+        if list.id.is_empty() {
+            return Err(Error::InvalidRequest("Missing playlist ID".to_owned()));
+        }
+        match self.request(
+            "playlist tracks",
+            &["playlist", "tracks", "--playlistId", &list.id],
+            Some("List playlist tracks"),
+            deadline,
+        ) {
+            Ok(value) => json::tracks(&value),
+            Err(Error::Unsupported(_)) => json::tracks(&self.request(
+                "playlist get",
+                &["playlist", "get", "--playlistId", &list.id],
+                Some("List playlist tracks"),
+                deadline,
+            )?),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn album_tracks(&mut self, album: &Album, deadline: Instant) -> Result<Vec<Track>, Error> {
+        if album.id.is_empty() {
+            return Err(Error::InvalidRequest("Missing album ID".to_owned()));
+        }
+        match self.request(
+            "album tracks",
+            &["album", "tracks", "--albumId", &album.id],
+            Some("List album tracks"),
+            deadline,
+        ) {
+            Ok(value) => json::tracks(&value),
+            Err(Error::Unsupported(_)) => json::tracks(&self.request(
+                "album get",
+                &["album", "get", "--albumId", &album.id],
+                Some("List album tracks"),
+                deadline,
+            )?),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn set_mode(&mut self, mode: PlayMode, deadline: Instant) -> Result<(), Error> {
+        let candidates: &[(&'static str, &[&str])] = match mode {
+            PlayMode::Sequential => &[
+                ("mode list", &["mode", "list"]),
+                ("mode order", &["mode", "order"]),
+                ("mode sequential", &["mode", "sequential"]),
+            ],
+            PlayMode::Shuffle => &[
+                ("mode random", &["mode", "random"]),
+                ("mode shuffle", &["mode", "shuffle"]),
+            ],
+        };
+        for (operation, args) in candidates {
+            match self.request(operation, args, None, deadline) {
+                Ok(_) => return Ok(()),
+                Err(Error::Unsupported(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(Error::Unsupported(format!(
+            "mode {} (required for this playback rule)",
+            mode.cli_value()
+        )))
+    }
+
+    fn soft_mode(&mut self, mode: PlayMode, deadline: Instant) -> Result<(), Error> {
+        match self.set_mode(mode, deadline) {
+            Ok(()) | Err(Error::Unsupported(_)) => Ok(()),
+            Err(error @ Error::Setup(_)) => Err(error),
+            Err(_) => Ok(()),
+        }
+    }
+
+    fn clear_queue(&mut self, deadline: Instant) -> Result<(), Error> {
+        self.request("queue clear", &["queue", "clear"], None, deadline)
+            .map(|_| ())
+    }
+
+    fn queue_add(&mut self, track: &Track, deadline: Instant) -> Result<(), Error> {
+        let args = with_ids(vec!["queue", "add"], &track.id, &track.original_id)?;
+        self.request("queue add", &args, None, deadline).map(|_| ())
+    }
+
+    fn play_track(&mut self, track: &Track, deadline: Instant) -> Result<(), Error> {
+        if track.id.is_empty() || !track.playable {
+            return Err(Error::InvalidRequest(
+                "This track is unavailable".to_owned(),
+            ));
+        }
+        let args = with_ids(vec!["play", "--song"], &track.id, &track.original_id)?;
+        self.request("play song", &args, None, deadline).map(|_| ())
+    }
+
+    fn replace_queue(&mut self, tracks: &[Track], deadline: Instant) -> Result<(), Error> {
+        self.clear_queue(deadline)?;
+        for track in tracks {
+            self.queue_add(track, deadline)?;
+        }
+        Ok(())
+    }
+
+    fn start_daily(&mut self, tracks: &[Track], deadline: Instant) -> Result<(), Error> {
+        let tracks = tracks
+            .iter()
+            .filter(|track| track.playable && !track.id.is_empty())
+            .cloned()
+            .collect::<Vec<_>>();
+        let Some(first) = tracks.first() else {
+            return Err(Error::InvalidResponse(
+                "No playable daily recommendations".to_owned(),
+            ));
+        };
+        self.soft_mode(PlayMode::Sequential, deadline)?;
+        if let Err(error) = self.replace_queue(&tracks, deadline) {
+            let _ = self.clear_queue(deadline);
+            return Err(error);
+        }
+        self.play_track(first, deadline)
+    }
+
+    fn start_playlist(
+        &mut self,
+        list: &Playlist,
+        mode: PlayMode,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        let tracks = self.playlist_tracks(list, deadline)?;
+        let Some(first) = tracks
+            .iter()
+            .find(|track| track.playable && !track.id.is_empty())
+            .cloned()
+        else {
+            return Err(Error::InvalidResponse(
+                "No playable tracks in this playlist".to_owned(),
+            ));
+        };
+        let args = with_ids(vec!["play", "--playlist"], &list.id, &list.original_id)?;
+        match mode {
+            PlayMode::Shuffle => self.set_mode(PlayMode::Shuffle, deadline)?,
+            PlayMode::Sequential => self.soft_mode(PlayMode::Sequential, deadline)?,
+        }
+        self.request("play playlist", &args, None, deadline)?;
+        self.play_track(&first, deadline)
+    }
+
+    fn start_album(&mut self, album: &Album, deadline: Instant) -> Result<(), Error> {
+        let tracks = self.album_tracks(album, deadline)?;
+        let tracks = tracks
+            .into_iter()
+            .filter(|track| track.playable && !track.id.is_empty())
+            .collect::<Vec<_>>();
+        let Some(first) = tracks.first() else {
+            return Err(Error::InvalidResponse(
+                "No playable tracks in this album".to_owned(),
+            ));
+        };
+        self.soft_mode(PlayMode::Sequential, deadline)?;
+        if let Err(error) = self.replace_queue(&tracks, deadline) {
+            let _ = self.clear_queue(deadline);
+            return Err(error);
+        }
+        self.play_track(first, deadline)
+    }
+
     fn record_failure(&mut self, operation: &'static str, failure: Failure) -> Error {
         if matches!(failure, Failure::Unknown) {
             self.unsupported.insert(operation);
@@ -218,10 +403,12 @@ impl NcmCli {
 
 impl Backend for NcmCli {
     fn call(&mut self, request: &Request) -> Result<Reply, Error> {
-        let timeout = if matches!(request, Request::State) {
-            STATE_TIMEOUT
-        } else {
-            COMMAND_TIMEOUT
+        let timeout = match request {
+            Request::State => STATE_TIMEOUT,
+            Request::StartDaily(_) | Request::StartPlaylist(_, _) | Request::StartAlbum(_) => {
+                BULK_TIMEOUT
+            }
+            _ => COMMAND_TIMEOUT,
         };
         #[cfg(test)]
         let timeout = self.test.timeout.unwrap_or(timeout);
@@ -274,6 +461,31 @@ impl Backend for NcmCli {
                 )
                 .map(Reply::Playlists);
             }
+            SavedPlaylists => {
+                return json::playlists(
+                    &self.request(
+                        "playlist collected",
+                        &["playlist", "collected"],
+                        Some("List saved playlists"),
+                        deadline,
+                    )?,
+                    false,
+                    false,
+                )
+                .map(Reply::Playlists);
+            }
+            SavedAlbums => return json::albums(&self.saved_albums(deadline)?).map(Reply::Albums),
+            StartDaily(tracks) => {
+                return self.start_daily(tracks, deadline).map(|_| Reply::Ack);
+            }
+            StartPlaylist(list, mode) => {
+                return self
+                    .start_playlist(list, *mode, deadline)
+                    .map(|_| Reply::Ack);
+            }
+            StartAlbum(album) => {
+                return self.start_album(album, deadline).map(|_| Reply::Ack);
+            }
             Lyrics(id) => {
                 return json::lyrics(&self.request(
                     "song lyric",
@@ -306,14 +518,6 @@ impl Backend for NcmCli {
                 (operation, with_ids(args, &track.id, &track.original_id)?)
             }
             // Static playback commands do not declare --userInput in the published CLI.
-            PlayPlaylist(playlist) => (
-                "play playlist",
-                with_ids(
-                    vec!["play", "--playlist"],
-                    &playlist.id,
-                    &playlist.original_id,
-                )?,
-            ),
             Pause => ("pause", vec!["pause"]),
             Resume => ("resume", vec!["resume"]),
             Next => ("next", vec!["next"]),
@@ -768,7 +972,6 @@ mod tests {
             Some("https://example.test/playlist.jpg")
         );
         assert_ack(&mut cli, Play(first.clone()));
-        assert_ack(&mut cli, PlayPlaylist(lists[0].clone()));
         for request in [
             Pause,
             Resume,
@@ -840,14 +1043,6 @@ mod tests {
                     "--original-id",
                     "123456789012345678901"
                 ],
-                vec![
-                    "play",
-                    "--playlist",
-                    "--encrypted-id",
-                    "list-a",
-                    "--original-id",
-                    "42"
-                ],
                 vec!["pause"],
                 vec!["resume"],
                 vec!["next"],
@@ -885,7 +1080,127 @@ mod tests {
             cli.call(&Seek(f64::NAN)),
             Err(Error::InvalidRequest(_))
         ));
-        assert_eq!(dir.read_argv().len(), 20);
+        assert_eq!(dir.read_argv().len(), 19);
+    }
+
+    #[test]
+    fn playback_rules_rebuild_or_load_queues_and_set_modes() {
+        use Request::*;
+        let dir = TestDir::new();
+        let mut cli = fake(&dir, "", true);
+        let Reply::Tracks(daily) = cli.call(&Daily).unwrap() else {
+            panic!("daily")
+        };
+        let Reply::Playlists(favorites) = cli.call(&Favorites).unwrap() else {
+            panic!("favorites")
+        };
+        let Reply::Playlists(saved) = cli.call(&SavedPlaylists).unwrap() else {
+            panic!("saved playlists")
+        };
+        let Reply::Albums(albums) = cli.call(&SavedAlbums).unwrap() else {
+            panic!("saved albums")
+        };
+        assert_eq!(saved[0].id, "list-a");
+        assert_eq!(albums[0].id, "album-a");
+        assert_eq!(albums[0].artist, "周杰伦");
+
+        assert_ack(&mut cli, StartDaily(daily));
+        assert_ack(
+            &mut cli,
+            StartPlaylist(favorites[0].clone(), PlayMode::Shuffle),
+        );
+        assert_ack(&mut cli, StartAlbum(albums[0].clone()));
+
+        let argv = dir.read_argv();
+        let tail = |args: &[&str]| {
+            [
+                vec!["--output".to_owned(), "json".to_owned()],
+                args.iter().map(|s| (*s).to_owned()).collect(),
+            ]
+            .concat()
+        };
+        let expected = [
+            tail(&["mode", "list"]),
+            tail(&["queue", "clear"]),
+            tail(&["queue", "add", "--encrypted-id", "daily"]),
+            tail(&["queue", "add", "--encrypted-id", "daily-2"]),
+            tail(&["play", "--song", "--encrypted-id", "daily"]),
+            tail(&[
+                "playlist",
+                "tracks",
+                "--playlistId",
+                "42",
+                "--userInput",
+                "List playlist tracks",
+            ]),
+            tail(&["mode", "random"]),
+            tail(&["play", "--playlist", "--encrypted-id", "42"]),
+            tail(&[
+                "play",
+                "--song",
+                "--encrypted-id",
+                "p1",
+                "--original-id",
+                "101",
+            ]),
+            tail(&[
+                "album",
+                "tracks",
+                "--albumId",
+                "album-a",
+                "--userInput",
+                "List album tracks",
+            ]),
+            tail(&["mode", "list"]),
+            tail(&["queue", "clear"]),
+            tail(&[
+                "queue",
+                "add",
+                "--encrypted-id",
+                "a1",
+                "--original-id",
+                "201",
+            ]),
+            tail(&[
+                "queue",
+                "add",
+                "--encrypted-id",
+                "a2",
+                "--original-id",
+                "202",
+            ]),
+            tail(&[
+                "play",
+                "--song",
+                "--encrypted-id",
+                "a1",
+                "--original-id",
+                "201",
+            ]),
+        ];
+        assert_eq!(&argv[argv.len() - expected.len()..], expected);
+
+        let dir = TestDir::new();
+        let mut strict = fake(&dir, "unsupported-mode", false);
+        assert!(matches!(
+            strict.call(&StartPlaylist(favorites[0].clone(), PlayMode::Shuffle)),
+            Err(Error::Unsupported(message)) if message.contains("mode")
+        ));
+    }
+
+    #[test]
+    fn saved_albums_fall_back_to_user_albums() {
+        let dir = TestDir::new();
+        let mut cli = fake(&dir, "album-fallback", true);
+        let Reply::Albums(albums) = cli.call(&Request::SavedAlbums).unwrap() else {
+            panic!("albums")
+        };
+        assert_eq!(albums[0].id, "album-a");
+        assert!(
+            dir.read_argv()
+                .iter()
+                .any(|args| args[2..] == ["user", "albums", "--userInput", "List saved albums"])
+        );
     }
 
     #[test]

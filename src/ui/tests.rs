@@ -28,6 +28,7 @@ fn view(playback: &Playback) -> View<'_> {
         message: None,
         pending: false,
         playlist_title: None,
+        playlist_label: "PLAYLIST",
         album_art: None,
         playlist_art: None,
         confirm_clear: false,
@@ -228,10 +229,10 @@ fn help_with_defaults_shows_no_config_and_keeps_narrow_setup_visible() {
     let mut view = view(&playback);
     view.tab = 4;
     let wide = snapshot(120, 36, &view);
-    assert_eq!(line(&wide, 20, 53, 32).trim_end(), "VIM KEYMAP");
-    assert_eq!(line(&wide, 21, 53, 32).trim_end(), "timeout 300 ms");
+    assert_eq!(line(&wide, 21, 53, 32).trim_end(), "VIM KEYMAP");
+    assert_eq!(line(&wide, 22, 53, 32).trim_end(), "timeout 300 ms");
     assert_eq!(
-        line(&wide, 22, 53, 32).trim_end(),
+        line(&wide, 23, 53, 32).trim_end(),
         "defaults / no config found"
     );
     assert_eq!(help_max_offset(view.vim_keymap, 36, 120), 0);
@@ -261,7 +262,7 @@ fn help_with_vim_config_shows_sources_and_bindings_in_wide_layout() {
     view.tab = 4;
     view.vim_keymap = &keymap;
     let screen = snapshot(120, 36, &view);
-    for (y, expected) in (20..).zip([
+    for (y, expected) in (21..).zip([
         "VIM KEYMAP",
         "~/.vimrc",
         "~/.config/nvim/init.lua",
@@ -274,7 +275,7 @@ fn help_with_vim_config_shows_sources_and_bindings_in_wide_layout() {
         assert_eq!(line(&screen, y, 53, 32).trim_end(), expected);
     }
     assert!(line(&screen, 9, 23, 29).starts_with("gt / gT"));
-    assert_eq!(line(&screen, 16, 53, 32).trim_end(), SETUP_COMMANDS[0]);
+    assert_eq!(line(&screen, 17, 53, 32).trim_end(), SETUP_COMMANDS[0]);
     assert!(line(&screen, 35, 0, 120).starts_with("NORMAL"));
 }
 

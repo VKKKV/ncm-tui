@@ -1,6 +1,7 @@
 mod app;
 mod backend;
 mod cover;
+mod daily;
 mod input;
 mod keymap;
 mod model;

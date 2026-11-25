@@ -1,7 +1,7 @@
 use serde_json::Value;
 
 use super::Error;
-use crate::model::{Lyric, Playback, Playlist, Track};
+use crate::model::{Album, Lyric, Playback, Playlist, Track};
 
 fn object_field<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
     keys.iter()
@@ -149,6 +149,21 @@ fn playlist(value: &Value) -> Option<Playlist> {
     })
 }
 
+fn album(value: &Value) -> Option<Album> {
+    let (id, _) = ids(value, &["albumId"]);
+    if id.is_empty() {
+        return None;
+    }
+    Some(Album {
+        title: text(value, &["title", "albumName", "name"]).unwrap_or_else(|| "Album".to_owned()),
+        id,
+        artist: field(value, &["artists", "artist", "ar", "artistName"])
+            .and_then(artist)
+            .unwrap_or_default(),
+        cover: text(value, COVER_KEYS),
+    })
+}
+
 fn find_items<'a>(value: &'a Value, keys: &[&str], direct_array: bool) -> Option<&'a [Value]> {
     if direct_array && let Some(items) = value.as_array() {
         return Some(items);
@@ -220,6 +235,20 @@ pub(super) fn playlists(
         return Ok(vec![found]);
     }
     Err(Error::InvalidResponse("missing playlist list".to_owned()))
+}
+
+pub(super) fn albums(value: &Value) -> Result<Vec<Album>, Error> {
+    let items = find_items(
+        value,
+        &["albums", "album", "list", "items", "records"],
+        true,
+    );
+    let rows = items.ok_or_else(|| Error::InvalidResponse("missing album list".to_owned()))?;
+    let result: Vec<_> = rows.iter().filter_map(album).collect();
+    if result.is_empty() && !rows.is_empty() {
+        return Err(Error::InvalidResponse("missing album IDs".to_owned()));
+    }
+    Ok(result)
 }
 
 pub(super) fn playback(value: &Value) -> Result<Playback, Error> {

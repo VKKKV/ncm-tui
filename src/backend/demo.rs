@@ -3,11 +3,12 @@ use std::time::Instant;
 use serde_json::Value;
 
 use super::{Backend, Error, Reply, Request, json};
-use crate::model::{BackendStatus, Playback, Playlist, Track};
+use crate::model::{Album, BackendStatus, Playback, Playlist, Track};
 
 pub struct Demo {
     songs: Vec<Track>,
     playlists: Vec<Playlist>,
+    albums: Vec<Album>,
     lyrics: Value,
     queue: Vec<Track>,
     state: Playback,
@@ -31,6 +32,12 @@ impl Default for Demo {
             },
             songs,
             playlists: json::playlists(&fixture, false, false).expect("demo playlists"),
+            albums: vec![Album {
+                id: "demo-album".into(),
+                title: "叶惠美".into(),
+                artist: "周杰伦".into(),
+                cover: None,
+            }],
             lyrics: fixture["lyrics"].clone(),
             updated: Instant::now(),
         }
@@ -115,13 +122,6 @@ impl Backend for Demo {
                     self.select(self.queue.len() - 1);
                 }
             }
-            Request::PlayPlaylist(list) => {
-                if !self.playlists.iter().any(|playlist| playlist.id == list.id) {
-                    return Err(Error::InvalidRequest("Unknown demo playlist".to_owned()));
-                }
-                self.queue.clone_from(&self.songs);
-                self.select(0);
-            }
             Request::Pause => self.state.playing = false,
             Request::Resume => self.state.playing = self.state.track.is_some(),
             Request::Next if !self.queue.is_empty() => {
@@ -154,6 +154,26 @@ impl Backend for Demo {
             Request::Lyrics(id) => return Ok(Reply::Lyrics(json::lyrics(&self.lyrics[id])?)),
             Request::Daily => return Ok(Reply::Tracks(self.songs.clone())),
             Request::Favorites => return Ok(Reply::Playlists(self.playlists.clone())),
+            Request::SavedPlaylists => return Ok(Reply::Playlists(self.playlists.clone())),
+            Request::SavedAlbums => return Ok(Reply::Albums(self.albums.clone())),
+            Request::StartDaily(tracks) => {
+                self.queue.clone_from(tracks);
+                self.select(0);
+            }
+            Request::StartPlaylist(list, _) => {
+                if !self.playlists.iter().any(|playlist| playlist.id == list.id) {
+                    return Err(Error::InvalidRequest("Unknown demo playlist".to_owned()));
+                }
+                self.queue.clone_from(&self.songs);
+                self.select(0);
+            }
+            Request::StartAlbum(album) => {
+                if !self.albums.iter().any(|saved| saved.id == album.id) {
+                    return Err(Error::InvalidRequest("Unknown demo album".to_owned()));
+                }
+                self.queue.clone_from(&self.songs);
+                self.select(0);
+            }
         }
         self.state.queue_len = Some(self.queue.len());
         Ok(Reply::Ack)

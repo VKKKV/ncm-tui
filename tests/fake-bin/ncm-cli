@@ -124,13 +124,71 @@ elif command[:2] == ["recommend", "daily"]:
         quit_with("error: unknown command 'recommend'", 1)
     if mode == "lists-transient":
         quit_with("network temporarily unreachable", 1)
-    emit({"code": 200, "data": {"dailySongs": [{"name": "日推", "id": "daily"}]}})
+    emit({"code": 200, "data": {"dailySongs": [{"name": "日推", "id": "daily"},
+                                                {"name": "日推二", "id": "daily-2"}]}})
 elif command[:2] == ["user", "favorite"]:
     check_intent(command, 2)
     if mode == "unsupported":
         emit({"ok": False, "error": {"message": "Unknown subcommand: favorite"}})
     else:
         emit({"code": 200, "data": {"playlistId": 42}})
+elif command[:2] == ["playlist", "collected"]:
+    check_intent(command, 2)
+    if mode == "unsupported":
+        quit_with("error: unknown command 'playlist'", 1)
+    emit({"code": 200, "data": {"playlists": [playlist]}})
+elif command[:2] == ["album", "collected"]:
+    check_intent(command, 2)
+    if mode in ("unsupported", "album-fallback"):
+        quit_with("error: unknown command 'album'", 1)
+    emit({"code": 200, "data": {"albums": [{"albumId": "album-a", "name": "叶惠美",
+                                            "artist": {"name": "周杰伦"},
+                                            "picUrl": "https://example.test/album.jpg"}]}})
+elif command[:2] == ["user", "albums"]:
+    check_intent(command, 2)
+    emit({"code": 200, "data": {"albums": [{"albumId": "album-a", "name": "叶惠美"}]}})
+elif (
+    command[:3] == ["playlist", "tracks", "--playlistId"]
+    and len(command) in (4, 6)
+):
+    check_intent(command, 4)
+    if mode == "playlist-get":
+        quit_with("error: unknown command 'tracks'", 1)
+    emit({"code": 200, "data": {"songs": [
+        {"name": "歌单一", "encryptedId": "p1", "originalId": "101", "duration": 180},
+        {"name": "歌单二", "encryptedId": "p2", "originalId": "102", "duration": 181},
+    ]}})
+elif (
+    command[:3] == ["playlist", "get", "--playlistId"]
+    and len(command) in (4, 6)
+):
+    check_intent(command, 4)
+    emit({"code": 200, "data": {"songs": [
+        {"name": "歌单一", "encryptedId": "p1", "originalId": "101", "duration": 180},
+    ]}})
+elif (
+    command[:3] == ["album", "tracks", "--albumId"]
+    and len(command) in (4, 6)
+):
+    check_intent(command, 4)
+    emit({"code": 200, "data": {"songs": [
+        {"name": "专辑一", "encryptedId": "a1", "originalId": "201", "duration": 200},
+        {"name": "专辑二", "encryptedId": "a2", "originalId": "202", "duration": 201},
+    ]}})
+elif (
+    command[:3] == ["album", "get", "--albumId"]
+    and len(command) in (4, 6)
+):
+    check_intent(command, 4)
+    emit({"code": 200, "data": {"songs": [
+        {"name": "专辑一", "encryptedId": "a1", "originalId": "201", "duration": 200},
+    ]}})
+elif command[:1] == ["mode"] and len(command) == 2:
+    if mode == "unsupported-mode":
+        quit_with("error: unknown command 'mode'", 1)
+    emit(ack)
+elif command == ["song", "lyric", "--songId"]:
+    quit_with("missing song id", 2)
 elif command[:3] == ["song", "lyric", "--songId"] and len(command) >= 4:
     check_intent(command, 4)
     samples = json.loads((fixtures / "cli-lyrics.json").read_text(encoding="utf-8"))

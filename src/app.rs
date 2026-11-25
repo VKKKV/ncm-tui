@@ -11,9 +11,10 @@ use crossterm::event::KeyEvent;
 use crate::{
     backend::{Backend, Error, Reply, Request},
     cover::{self, Art},
+    daily::DailyGate,
     input::{Action, Input},
     keymap::Keymap,
-    model::{BackendStatus, Lyric, Playback, Playlist, Track},
+    model::{Album, BackendStatus, Lyric, PlayMode, Playback, Playlist, Track},
     ui::{self, Row, View},
 };
 
@@ -23,6 +24,44 @@ const SEARCH: usize = 1;
 const QUEUE: usize = 2;
 const LISTS: usize = 3;
 const HELP: usize = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ListEntry {
+    Daily(usize),
+    Favorite(usize),
+    SavedPlaylist(usize),
+    SavedAlbum(usize),
+    SearchPlaylist(usize),
+}
+
+#[derive(Clone, Copy)]
+enum CoverItem<'a> {
+    Playlist(&'a Playlist),
+    Album(&'a Album),
+}
+
+impl<'a> CoverItem<'a> {
+    fn title(self) -> &'a str {
+        match self {
+            Self::Playlist(list) => &list.title,
+            Self::Album(album) => &album.title,
+        }
+    }
+
+    fn cover(self) -> Option<&'a str> {
+        match self {
+            Self::Playlist(list) => list.cover.as_deref(),
+            Self::Album(album) => album.cover.as_deref(),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Playlist(_) => "PLAYLIST",
+            Self::Album(_) => "ALBUM",
+        }
+    }
+}
 
 struct Work {
     request: Request,
@@ -116,15 +155,28 @@ pub struct App {
     queue: Vec<Track>,
     daily: Vec<Track>,
     favorites: Vec<Playlist>,
+    saved_playlists: Vec<Playlist>,
+    saved_albums: Vec<Album>,
     playlists: Vec<Playlist>,
     lists_opened: bool,
+    daily_gate: DailyGate,
+    daily_autoplay_done: bool,
+    daily_autoplay_waiting: bool,
+    daily_play_after_load: bool,
+    daily_start_is_auto: bool,
+    liked_play_after_load: bool,
+    daily_chain_active: bool,
+    daily_chain_seen: bool,
+    daily_chain_last_seen: bool,
+    daily_last: Option<Track>,
+    daily_chain_grace: Option<Instant>,
     rows: [Vec<Row>; 5],
     query: String,
     playlist_query: String,
     generation: u64,
     playlist_generation: u64,
     notices: [Option<String>; 5],
-    list_errors: [Option<String>; 3],
+    list_errors: [Option<String>; 5],
     message: Option<String>,
     known_songs: HashMap<String, Track>,
     last_played: Option<Track>,
@@ -171,8 +223,21 @@ impl App {
             queue: Vec::new(),
             daily: Vec::new(),
             favorites: Vec::new(),
+            saved_playlists: Vec::new(),
+            saved_albums: Vec::new(),
             playlists: Vec::new(),
             lists_opened: false,
+            daily_gate: DailyGate::from_env(),
+            daily_autoplay_done: false,
+            daily_autoplay_waiting: false,
+            daily_play_after_load: false,
+            daily_start_is_auto: false,
+            liked_play_after_load: false,
+            daily_chain_active: false,
+            daily_chain_seen: false,
+            daily_chain_last_seen: false,
+            daily_last: None,
+            daily_chain_grace: None,
             rows: Default::default(),
             query: String::new(),
             playlist_query: String::new(),
@@ -219,7 +284,8 @@ impl App {
                 || !self.jobs.is_empty()
                 || self.album.busy
                 || self.playlist.busy,
-            playlist_title: self.cover_playlist().map(|list| list.title.as_str()),
+            playlist_title: self.cover_item().map(CoverItem::title),
+            playlist_label: self.cover_item().map_or("PLAYLIST", CoverItem::label),
             album_art: self.album.art.as_deref(),
             playlist_art: self.playlist.art.as_deref(),
             confirm_clear: self.input.confirming(),
@@ -324,7 +390,9 @@ impl App {
             | Request::Queue
             | Request::Lyrics(_)
             | Request::Daily
-            | Request::Favorites => {
+            | Request::Favorites
+            | Request::SavedPlaylists
+            | Request::SavedAlbums => {
                 let kind = std::mem::discriminant(&request);
                 self.jobs
                     .retain(|job| std::mem::discriminant(&job.request) != kind);
@@ -338,7 +406,11 @@ impl App {
         let optional = |request: &Request| {
             matches!(
                 request,
-                Request::Daily | Request::Favorites | Request::SearchPlaylist(_)
+                Request::Daily
+                    | Request::Favorites
+                    | Request::SavedPlaylists
+                    | Request::SavedAlbums
+                    | Request::SearchPlaylist(_)
             )
         };
         let work = Work {
@@ -384,6 +456,7 @@ impl App {
                     if self.tab == LISTS {
                         self.load_lists();
                     }
+                    self.maybe_autoplay_daily();
                 }
             }
             (State, Ok(Reply::State(state))) => self.update_playback(state, now),
@@ -409,6 +482,16 @@ impl App {
                         .is_empty()
                         .then_some("No daily recommendations".into()),
                 );
+                let autoplay = self.daily_autoplay_waiting;
+                let manual = self.daily_play_after_load;
+                self.daily_autoplay_waiting = false;
+                self.daily_play_after_load = false;
+                if (autoplay || manual) && !self.daily.is_empty() {
+                    self.daily_start_is_auto = autoplay;
+                    self.enqueue(Request::StartDaily(self.daily.clone()), 0);
+                } else if autoplay {
+                    self.message = Some("Daily recommendations are empty".into());
+                }
                 self.update_rows();
             }
             (Favorites, Ok(Reply::Playlists(lists))) => {
@@ -419,12 +502,40 @@ impl App {
                         .is_empty()
                         .then_some("No favorite playlist".into()),
                 );
+                let start = std::mem::take(&mut self.liked_play_after_load);
+                if start {
+                    if let Some(list) = self.favorites.first().cloned() {
+                        self.enqueue(Request::StartPlaylist(list, PlayMode::Shuffle), 0);
+                    } else {
+                        self.message = Some("Liked playlist is empty or unavailable".into());
+                    }
+                }
+                self.update_rows();
+            }
+            (SavedPlaylists, Ok(Reply::Playlists(lists))) => {
+                self.saved_playlists = lists;
+                self.list_notice(
+                    2,
+                    self.saved_playlists
+                        .is_empty()
+                        .then_some("No saved playlists".into()),
+                );
+                self.update_rows();
+            }
+            (SavedAlbums, Ok(Reply::Albums(albums))) => {
+                self.saved_albums = albums;
+                self.list_notice(
+                    3,
+                    self.saved_albums
+                        .is_empty()
+                        .then_some("No saved albums".into()),
+                );
                 self.update_rows();
             }
             (SearchPlaylist(_), Ok(Reply::Playlists(lists))) => {
                 self.playlists = lists;
                 self.list_notice(
-                    2,
+                    4,
                     self.playlists
                         .is_empty()
                         .then_some("No matching playlists".into()),
@@ -438,7 +549,56 @@ impl App {
                 self.refresh_state();
                 self.enqueue(Queue, 0);
             }
-            (PlayPlaylist(_) | Next | Prev, Ok(Reply::Ack)) => {
+            (StartDaily(_), Ok(Reply::Ack)) => {
+                let automatic = std::mem::take(&mut self.daily_start_is_auto);
+                if automatic {
+                    self.daily_chain_active = true;
+                    self.daily_chain_seen = false;
+                    self.daily_chain_last_seen = false;
+                    self.daily_last = self
+                        .daily
+                        .iter()
+                        .rev()
+                        .find(|track| track.playable && !track.id.is_empty())
+                        .cloned();
+                    self.daily_chain_grace = Some(now + Duration::from_secs(6));
+                    match self.daily_gate.mark() {
+                        Ok(()) => {
+                            self.message = Some(format!(
+                                "Daily recommendations started sequentially ({})",
+                                self.daily_gate.today()
+                            ));
+                        }
+                        Err(error) => {
+                            self.message = Some(format!(
+                                "Daily started, but the {} marker could not be saved: {error}",
+                                self.daily_gate.today()
+                            ));
+                        }
+                    }
+                } else {
+                    self.message = Some("Daily recommendations started sequentially".into());
+                }
+                self.last_played = None;
+                self.refresh_state();
+                self.enqueue(Queue, 0);
+            }
+            (StartPlaylist(_, mode), Ok(Reply::Ack)) => {
+                self.message = Some(match mode {
+                    PlayMode::Shuffle => "Liked playlist started in shuffle mode".into(),
+                    PlayMode::Sequential => "Playlist started in sequential mode".into(),
+                });
+                self.last_played = None;
+                self.refresh_state();
+                self.enqueue(Queue, 0);
+            }
+            (StartAlbum(_), Ok(Reply::Ack)) => {
+                self.message = Some("Album started in sequential mode".into());
+                self.last_played = None;
+                self.refresh_state();
+                self.enqueue(Queue, 0);
+            }
+            (Next | Prev, Ok(Reply::Ack)) => {
                 self.last_played = None;
                 self.refresh_state();
                 self.enqueue(Queue, 0);
@@ -464,9 +624,17 @@ impl App {
             self.queue.clear();
             self.daily.clear();
             self.favorites.clear();
+            self.saved_playlists.clear();
+            self.saved_albums.clear();
             self.playlists.clear();
             self.known_songs.clear();
             self.last_played = None;
+            self.daily_autoplay_waiting = false;
+            self.daily_play_after_load = false;
+            self.daily_start_is_auto = false;
+            self.liked_play_after_load = false;
+            self.daily_chain_active = false;
+            self.daily_chain_grace = None;
             self.update_rows();
             return;
         }
@@ -475,9 +643,29 @@ impl App {
             Request::Probe | Request::State => self.status = BackendStatus::Error(text),
             Request::Search(_) => self.notices[SEARCH] = Some(text),
             Request::Queue => self.notices[QUEUE] = Some(text),
-            Request::Daily => self.list_notice(0, Some(format!("Daily: {text}"))),
-            Request::Favorites => self.list_notice(1, Some(format!("Favorites: {text}"))),
-            Request::SearchPlaylist(_) => self.list_notice(2, Some(format!("Playlists: {text}"))),
+            Request::Daily => {
+                self.daily_autoplay_waiting = false;
+                self.daily_play_after_load = false;
+                self.list_notice(0, Some(format!("Daily: {text}")));
+            }
+            Request::Favorites => {
+                let wanted = std::mem::take(&mut self.liked_play_after_load);
+                if wanted {
+                    self.message = Some(format!("Liked playlist: {text}"));
+                }
+                self.list_notice(1, Some(format!("Favorites: {text}")));
+            }
+            Request::SavedPlaylists => {
+                self.list_notice(2, Some(format!("Saved playlists: {text}")))
+            }
+            Request::SavedAlbums => self.list_notice(3, Some(format!("Saved albums: {text}"))),
+            Request::SearchPlaylist(_) => self.list_notice(4, Some(format!("Playlists: {text}"))),
+            Request::StartDaily(_) => {
+                self.daily_start_is_auto = false;
+                self.daily_chain_active = false;
+                self.daily_chain_grace = None;
+                self.message = Some(format!("Daily: {text}"));
+            }
             Request::Lyrics(_) => self.message = Some(format!("Lyrics: {text}")),
             _ => self.message = Some(text),
         }
@@ -575,15 +763,107 @@ impl App {
         }
         self.playback = playback;
         self.sampled = now;
+        self.update_daily_chain(now);
         self.update_rows();
     }
 
-    fn cover_playlist(&self) -> Option<&Playlist> {
+    fn update_daily_chain(&mut self, now: Instant) {
+        if !self.daily_chain_active {
+            return;
+        }
+        let track = self.playback.track.clone();
+        let Some(track) = track.as_ref() else {
+            if self.daily_chain_last_seen
+                || (self.daily_chain_seen && self.playback.queue_len == Some(0))
+            {
+                self.finish_daily_chain();
+            } else if self.daily_chain_grace.is_some_and(|until| now >= until) {
+                self.daily_chain_active = false;
+                self.daily_chain_grace = None;
+            }
+            return;
+        };
+        let is_daily = self.daily.iter().any(|daily| same_track(daily, track));
+        if is_daily {
+            self.daily_chain_seen = true;
+            self.daily_chain_grace = None;
+            if self
+                .daily_last
+                .as_ref()
+                .is_some_and(|last| same_track(last, track))
+            {
+                self.daily_chain_last_seen = true;
+            }
+        } else if !self.daily_chain_seen && self.daily_chain_grace.is_some_and(|until| now < until)
+        {
+            return;
+        } else {
+            self.daily_chain_active = false;
+            self.daily_chain_grace = None;
+            return;
+        }
+        let last_playing = self.daily_chain_last_seen
+            && self
+                .daily_last
+                .as_ref()
+                .is_some_and(|last| same_track(last, track));
+        if last_playing
+            && !self.playback.playing
+            && track.duration > 0.0
+            && self.playback.position >= (track.duration - 0.75).max(0.0)
+        {
+            self.finish_daily_chain();
+        }
+    }
+
+    fn finish_daily_chain(&mut self) {
+        self.daily_chain_active = false;
+        self.daily_chain_grace = None;
+        self.message = Some("Daily finished. Starting liked playlist in shuffle mode.".into());
+        self.play_liked();
+    }
+
+    fn list_len(&self) -> usize {
+        self.daily.len()
+            + self.favorites.len()
+            + self.saved_playlists.len()
+            + self.saved_albums.len()
+            + self.playlists.len()
+    }
+
+    fn list_entry(&self, index: usize) -> Option<ListEntry> {
+        let mut start = 0;
+        for (len, entry) in [
+            (self.daily.len(), ListEntry::Daily as fn(usize) -> _),
+            (self.favorites.len(), ListEntry::Favorite),
+            (self.saved_playlists.len(), ListEntry::SavedPlaylist),
+            (self.saved_albums.len(), ListEntry::SavedAlbum),
+            (self.playlists.len(), ListEntry::SearchPlaylist),
+        ] {
+            if index < start + len {
+                return Some(entry(index - start));
+            }
+            start += len;
+        }
+        None
+    }
+
+    fn cover_item(&self) -> Option<CoverItem<'_>> {
         (self.tab == LISTS)
-            .then(|| self.selected[LISTS].checked_sub(self.daily.len()))
+            .then(|| self.list_entry(self.selected[LISTS]))
             .flatten()
-            .and_then(|index| self.favorites.iter().chain(&self.playlists).nth(index))
-            .or_else(|| self.favorites.first())
+            .and_then(|entry| match entry {
+                ListEntry::Favorite(index) => self.favorites.get(index).map(CoverItem::Playlist),
+                ListEntry::SavedPlaylist(index) => {
+                    self.saved_playlists.get(index).map(CoverItem::Playlist)
+                }
+                ListEntry::SearchPlaylist(index) => {
+                    self.playlists.get(index).map(CoverItem::Playlist)
+                }
+                ListEntry::SavedAlbum(index) => self.saved_albums.get(index).map(CoverItem::Album),
+                ListEntry::Daily(_) => None,
+            })
+            .or_else(|| self.favorites.first().map(CoverItem::Playlist))
     }
 
     fn update_art(&mut self) {
@@ -598,7 +878,10 @@ impl App {
             })
         });
         self.album.select(url);
-        let url = self.cover_playlist().and_then(|list| list.cover.clone());
+        let url = self
+            .cover_item()
+            .and_then(CoverItem::cover)
+            .map(str::to_owned);
         self.playlist.select(url.as_deref());
     }
 
@@ -623,31 +906,74 @@ impl App {
                 .collect();
         let (now, other) = self.rows.split_at_mut(1);
         now[0].clone_from(&other[QUEUE - 1]);
-        self.rows[LISTS] = self
-            .daily
-            .iter()
-            .map(song_row)
-            .chain(
-                self.favorites
-                    .iter()
-                    .map(|list| playlist_row(list, "Favorite playlist"))
-                    .chain(
-                        self.playlists
-                            .iter()
-                            .map(|list| playlist_row(list, "Playlist")),
-                    ),
-            )
-            .collect();
+        let mut list_rows = Vec::with_capacity(self.list_len());
+        for index in 0..self.list_len() {
+            let row = match self.list_entry(index) {
+                Some(ListEntry::Daily(index)) => self.daily.get(index).map(song_row),
+                Some(ListEntry::Favorite(index)) => self
+                    .favorites
+                    .get(index)
+                    .map(|list| playlist_row(list, "Liked playlist · random")),
+                Some(ListEntry::SavedPlaylist(index)) => self
+                    .saved_playlists
+                    .get(index)
+                    .map(|list| playlist_row(list, "Saved playlist · sequential")),
+                Some(ListEntry::SavedAlbum(index)) => self.saved_albums.get(index).map(album_row),
+                Some(ListEntry::SearchPlaylist(index)) => self
+                    .playlists
+                    .get(index)
+                    .map(|list| playlist_row(list, "Playlist · sequential")),
+                None => None,
+            };
+            if let Some(row) = row {
+                list_rows.push(row);
+            }
+        }
+        self.rows[LISTS] = list_rows;
         for (selection, rows) in self.selected.iter_mut().zip(&self.rows) {
             *selection = (*selection).min(rows.len().saturating_sub(1));
         }
         self.update_art();
     }
 
+    fn maybe_autoplay_daily(&mut self) {
+        if self.demo
+            || self.daily_autoplay_done
+            || !self.daily_gate.should_play()
+            || !matches!(self.status, BackendStatus::Ready)
+        {
+            return;
+        }
+        self.daily_autoplay_done = true;
+        self.daily_autoplay_waiting = true;
+        self.enqueue(Request::Daily, 0);
+    }
+
+    fn play_daily(&mut self) {
+        if self.daily.is_empty() {
+            self.daily_play_after_load = true;
+            self.enqueue(Request::Daily, 0);
+        } else {
+            self.daily_start_is_auto = false;
+            self.enqueue(Request::StartDaily(self.daily.clone()), 0);
+        }
+    }
+
+    fn play_liked(&mut self) {
+        if let Some(list) = self.favorites.first().cloned() {
+            self.enqueue(Request::StartPlaylist(list, PlayMode::Shuffle), 0);
+        } else {
+            self.liked_play_after_load = true;
+            self.enqueue(Request::Favorites, 0);
+        }
+    }
+
     fn load_lists(&mut self) {
         self.lists_opened = true;
         self.enqueue(Request::Daily, 0);
         self.enqueue(Request::Favorites, 0);
+        self.enqueue(Request::SavedPlaylists, 0);
+        self.enqueue(Request::SavedAlbums, 0);
     }
 
     fn switch_tab(&mut self, tab: usize) {
@@ -763,34 +1089,64 @@ impl App {
 
     fn play_selection(&mut self, append: bool) {
         let index = self.selected[self.tab];
+        if self.tab == LISTS
+            && let Some(entry) = self.list_entry(index)
+        {
+            if append {
+                self.message = Some("Select a song to append to the queue".into());
+                return;
+            }
+            match entry {
+                ListEntry::Daily(index) => {
+                    if let Some(track) = self.daily.get(index).cloned() {
+                        self.start_track(track, false);
+                    }
+                }
+                ListEntry::Favorite(index) => {
+                    if let Some(list) = self.favorites.get(index).cloned() {
+                        self.enqueue(Request::StartPlaylist(list, PlayMode::Shuffle), 0);
+                    }
+                }
+                ListEntry::SavedPlaylist(index) => {
+                    if let Some(list) = self.saved_playlists.get(index).cloned() {
+                        self.enqueue(Request::StartPlaylist(list, PlayMode::Sequential), 0);
+                    }
+                }
+                ListEntry::SavedAlbum(index) => {
+                    if let Some(album) = self.saved_albums.get(index).cloned() {
+                        self.enqueue(Request::StartAlbum(album), 0);
+                    }
+                }
+                ListEntry::SearchPlaylist(index) => {
+                    if let Some(list) = self.playlists.get(index).cloned() {
+                        self.enqueue(Request::StartPlaylist(list, PlayMode::Sequential), 0);
+                    }
+                }
+            }
+            return;
+        }
         let track = match self.tab {
             SEARCH => self.songs.get(index),
             0 | QUEUE => self.queue.get(index),
-            LISTS => self.daily.get(index),
             _ => None,
         };
         if let Some(track) = track {
-            if track.playable {
-                let track = track.clone();
-                self.enqueue(
-                    if append {
-                        Request::Add(track)
-                    } else {
-                        Request::Play(track)
-                    },
-                    0,
-                );
-            } else {
-                self.message = Some("Selected song is unavailable".into());
-            }
-        } else if self.tab == LISTS
-            && !append
-            && let Some(list) = index
-                .checked_sub(self.daily.len())
-                .and_then(|i| self.favorites.iter().chain(&self.playlists).nth(i))
-                .cloned()
-        {
-            self.enqueue(Request::PlayPlaylist(list), 0);
+            self.start_track(track.clone(), append);
+        }
+    }
+
+    fn start_track(&mut self, track: Track, append: bool) {
+        if track.playable {
+            self.enqueue(
+                if append {
+                    Request::Add(track)
+                } else {
+                    Request::Play(track)
+                },
+                0,
+            );
+        } else {
+            self.message = Some("Selected song is unavailable".into());
         }
     }
 
@@ -899,6 +1255,9 @@ impl App {
             },
             "search" if !arg.is_empty() => self.search(arg.into(), false),
             "playlist" if !arg.is_empty() => self.search(arg.into(), true),
+            "daily" => self.play_daily(),
+            "liked" => self.play_liked(),
+            "library" => self.load_lists(),
             "login" | "setup" => self.setup = true,
             "refresh" => self.refresh(),
             _ => self.message = Some(format!("Unknown or incomplete command: :{verb}")),
@@ -927,10 +1286,31 @@ fn song_row(track: &Track) -> Row {
     }
 }
 
+fn same_track(left: &Track, right: &Track) -> bool {
+    (!left.id.is_empty() && left.id == right.id)
+        || (!left.title.is_empty() && left.title == right.title)
+}
+
 fn playlist_row(list: &Playlist, kind: &str) -> Row {
     Row {
         title: list.title.clone(),
         detail: kind.into(),
+        duration: None,
+        playable: true,
+        current: false,
+    }
+}
+
+fn album_row(album: &Album) -> Row {
+    let mode = "Saved album · sequential";
+    let detail = if album.artist.is_empty() {
+        mode.to_owned()
+    } else {
+        format!("{} · {mode}", album.artist)
+    };
+    Row {
+        title: album.title.clone(),
+        detail,
         duration: None,
         playable: true,
         current: false,
@@ -1130,6 +1510,232 @@ mod tests {
             app.jobs
                 .iter()
                 .any(|job| matches!(&job.request, Request::Lyrics(id) if id == "two"))
+        );
+    }
+
+    #[test]
+    fn first_launch_daily_autoplays_sequentially_and_marks_the_day() {
+        use crate::daily::DailyGate;
+        use std::fs;
+
+        let dir = std::env::temp_dir().join(format!(
+            "ncm-daily-app-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let marker = dir.join("last-daily");
+        let mut app = App::new(Box::new(Demo::default()), false, Keymap::default()).unwrap();
+        app.status = BackendStatus::Ready;
+        app.daily_gate = DailyGate::at(marker.clone(), "2026-11-25".into());
+        app.maybe_autoplay_daily();
+        assert!(app.daily_autoplay_waiting);
+        assert!(
+            app.jobs
+                .iter()
+                .any(|job| matches!(job.request, Request::Daily))
+        );
+
+        let tracks = vec![Track {
+            id: "daily-a".into(),
+            title: "Daily A".into(),
+            playable: true,
+            ..Track::default()
+        }];
+        app.complete(
+            Work {
+                request: Request::Daily,
+                generation: 0,
+            },
+            Ok(Reply::Tracks(tracks)),
+            Instant::now(),
+        );
+        assert!(app.daily_start_is_auto);
+        assert!(
+            app.jobs
+                .iter()
+                .any(|job| matches!(job.request, Request::StartDaily(_)))
+        );
+        app.complete(
+            Work {
+                request: Request::StartDaily(Vec::new()),
+                generation: 0,
+            },
+            Ok(Reply::Ack),
+            Instant::now(),
+        );
+        assert!(!app.daily_gate.should_play());
+        assert!(marker.exists());
+        assert!(app.daily_chain_active);
+        assert!(app.daily_last.is_some());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn finished_daily_chain_starts_liked_playlist_in_shuffle_mode() {
+        let mut app = App::new(Box::new(Demo::default()), true, Keymap::default()).unwrap();
+        let daily = Track {
+            id: "daily-a".into(),
+            title: "Daily A".into(),
+            duration: 180.0,
+            playable: true,
+            ..Track::default()
+        };
+        app.daily = vec![daily.clone()];
+        app.favorites = vec![Playlist {
+            id: "liked".into(),
+            title: "Liked".into(),
+            ..Playlist::default()
+        }];
+        app.daily_chain_active = true;
+        app.daily_chain_seen = true;
+        app.daily_last = Some(daily.clone());
+        app.daily_chain_last_seen = true;
+        app.jobs.clear();
+        app.update_playback(
+            Playback {
+                track: Some(daily),
+                position: 180.0,
+                playing: false,
+                ..Playback::default()
+            },
+            Instant::now(),
+        );
+        assert!(!app.daily_chain_active);
+        assert!(
+            app.jobs
+                .iter()
+                .any(|job| matches!(job.request, Request::StartPlaylist(_, PlayMode::Shuffle)))
+        );
+
+        app.daily_chain_active = true;
+        app.daily_chain_seen = true;
+        app.jobs.clear();
+        app.update_playback(
+            Playback {
+                track: Some(Track {
+                    id: "other".into(),
+                    title: "Other".into(),
+                    duration: 180.0,
+                    ..Track::default()
+                }),
+                position: 10.0,
+                playing: true,
+                ..Playback::default()
+            },
+            Instant::now(),
+        );
+        assert!(!app.daily_chain_active);
+        assert!(
+            !app.jobs
+                .iter()
+                .any(|job| matches!(job.request, Request::StartPlaylist(_, PlayMode::Shuffle)))
+        );
+
+        let first = Track {
+            id: "daily-1".into(),
+            title: "Daily 1".into(),
+            duration: 100.0,
+            playable: true,
+            ..Track::default()
+        };
+        let last = Track {
+            id: "daily-2".into(),
+            title: "Daily 2".into(),
+            duration: 100.0,
+            playable: true,
+            ..Track::default()
+        };
+        app.daily = vec![first.clone(), last.clone()];
+        app.daily_last = Some(last);
+        app.daily_chain_active = true;
+        app.daily_chain_seen = true;
+        app.daily_chain_last_seen = false;
+        app.jobs.clear();
+        app.update_playback(
+            Playback {
+                track: Some(first),
+                position: 100.0,
+                playing: false,
+                ..Playback::default()
+            },
+            Instant::now(),
+        );
+        assert!(app.daily_chain_active);
+        assert!(
+            !app.jobs
+                .iter()
+                .any(|job| matches!(job.request, Request::StartPlaylist(_, PlayMode::Shuffle)))
+        );
+    }
+
+    #[test]
+    fn lists_sections_map_to_forced_playback_requests() {
+        let mut app = App::new(Box::new(Demo::default()), true, Keymap::default()).unwrap();
+        app.daily = vec![Track {
+            id: "day".into(),
+            title: "Day".into(),
+            playable: true,
+            ..Track::default()
+        }];
+        app.favorites = vec![Playlist {
+            id: "liked".into(),
+            title: "Liked".into(),
+            ..Playlist::default()
+        }];
+        app.saved_playlists = vec![Playlist {
+            id: "saved".into(),
+            title: "Saved".into(),
+            ..Playlist::default()
+        }];
+        app.saved_albums = vec![Album {
+            id: "album".into(),
+            title: "Album".into(),
+            artist: "Artist".into(),
+            ..Album::default()
+        }];
+        app.playlists = vec![Playlist {
+            id: "search".into(),
+            title: "Search".into(),
+            ..Playlist::default()
+        }];
+        app.update_rows();
+        assert_eq!(app.list_len(), 5);
+        assert_eq!(app.list_entry(0), Some(ListEntry::Daily(0)));
+        assert_eq!(app.list_entry(1), Some(ListEntry::Favorite(0)));
+        assert_eq!(app.list_entry(2), Some(ListEntry::SavedPlaylist(0)));
+        assert_eq!(app.list_entry(3), Some(ListEntry::SavedAlbum(0)));
+        assert_eq!(app.list_entry(4), Some(ListEntry::SearchPlaylist(0)));
+        assert!(app.rows[LISTS][1].detail.contains("random"));
+        assert!(app.rows[LISTS][2].detail.contains("sequential"));
+        assert!(app.rows[LISTS][3].detail.contains("sequential"));
+
+        app.tab = LISTS;
+        app.selected[LISTS] = 1;
+        app.play_selection(false);
+        assert!(
+            app.jobs
+                .iter()
+                .any(|job| matches!(job.request, Request::StartPlaylist(_, PlayMode::Shuffle)))
+        );
+        app.jobs.clear();
+        app.selected[LISTS] = 2;
+        app.play_selection(false);
+        assert!(
+            app.jobs
+                .iter()
+                .any(|job| matches!(job.request, Request::StartPlaylist(_, PlayMode::Sequential)))
+        );
+        app.jobs.clear();
+        app.selected[LISTS] = 3;
+        app.play_selection(false);
+        assert!(
+            app.jobs
+                .iter()
+                .any(|job| matches!(job.request, Request::StartAlbum(_)))
         );
     }
 }

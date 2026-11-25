@@ -2,7 +2,7 @@ pub mod demo;
 mod json;
 pub mod ncm_cli;
 
-use crate::model::{BackendStatus, Lyric, Playback, Playlist, Track};
+use crate::model::{Album, BackendStatus, Lyric, PlayMode, Playback, Playlist, Track};
 use std::{fmt, io};
 
 #[derive(Debug, Clone)]
@@ -12,7 +12,6 @@ pub enum Request {
     Search(String),
     SearchPlaylist(String),
     Play(Track),
-    PlayPlaylist(Playlist),
     Pause,
     Resume,
     Next,
@@ -25,6 +24,11 @@ pub enum Request {
     Lyrics(String),
     Daily,
     Favorites,
+    SavedPlaylists,
+    SavedAlbums,
+    StartDaily(Vec<Track>),
+    StartPlaylist(Playlist, PlayMode),
+    StartAlbum(Album),
 }
 
 #[derive(Debug, Clone)]
@@ -33,6 +37,7 @@ pub enum Reply {
     State(Playback),
     Tracks(Vec<Track>),
     Playlists(Vec<Playlist>),
+    Albums(Vec<Album>),
     Lyrics(Vec<Lyric>),
     Ack,
 }

@@ -29,6 +29,9 @@ short stub, no card chrome, no rounded boxes.
   - `song lyric --songId <encrypted-id>`
   - `recommend daily`
   - `user favorite`
+  - `playlist collected`, `playlist tracks --playlistId <id>`
+  - `album collected` (fallbacks: `user albums`, `album list`), `album tracks --albumId <id>`
+  - `mode list`, `mode random` (optional dynamic commands)
   - `login --check`
 - Non-playback commands may require `--userInput "<short intent>"`; make this a
   compatibility switch, default on for search/recommend/user/playlist queries. On explicit
@@ -129,9 +132,13 @@ Tabs: `now`, `search`, `queue`, `lists`, `help`.
 - `search`: query line, result rows (`title`, `artist`, `album`, duration, playable
   marker). `Enter` plays; `a` queues; unavailable rows are dim and not playable.
 - `queue`: queue rows with current marker; `x` clears after a confirm.
-- `lists`: daily recommendation tracks and the user's favorite playlist. `u` refreshes
-  favorites, `d` refreshes daily. Selecting the favorite playlist row plays the playlist;
-  its cover feeds the right panel.
+- `lists`: daily recommendation tracks, the liked playlist, saved playlists, saved
+  albums, and search playlists. `u` refreshes favorites, `d` refreshes daily. Selecting
+  the liked playlist starts shuffle; saved playlists/albums start sequential; the selected
+  playlist or album feeds the right cover panel.
+- First launch each local day forces daily playback in sequential order. When the final
+  daily track ends, the app starts the liked playlist in shuffle mode. The daily marker
+  is runtime state under `$XDG_STATE_HOME/ncm-tui`, not a settings file.
 - `help`: keymap and setup commands, in two columns.
 
 ## Async and failure behavior
@@ -159,7 +166,7 @@ src/
     mod.rs          trait + types
     ncm_cli.rs      process adapter, JSON normalization
     demo.rs         fixture backend for --demo
-  model.rs          Track, Playlist, Queue, Lyric, BackendStatus
+  model.rs          Track, Playlist, Album, Queue, Lyric, BackendStatus
   ui/
     mod.rs          frame layout
     theme.rs        palette/constants

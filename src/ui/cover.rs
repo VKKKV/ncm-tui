@@ -60,7 +60,7 @@ pub(super) fn sidebar(frame: &mut Frame, area: Rect, view: &super::View<'_>) {
     panel(
         frame,
         playlist,
-        "PLAYLIST",
+        view.playlist_label,
         view.playlist_art,
         view.playlist_title.unwrap_or("Playlist"),
     );
