@@ -46,7 +46,7 @@ def smoke(binary, real_home, output):
             nvim = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / "nvim"
             paths = (home / ".vimrc", nvim / "init.vim", nvim / "init.lua")
             before = [digest(path) for path in paths]
-            launch = [str(binary), "--demo"]
+            launch = ["env", "NCM_TUI_NO_VIM_RUNTIME=1", str(binary), "--demo"]
         else:
             home = scratch / "home"
             nvim = home / ".config" / "nvim"
@@ -54,7 +54,10 @@ def smoke(binary, real_home, output):
             (home / ".vimrc").write_text(VIMRC)
             (nvim / "init.lua").write_text(LUA)
             before = snapshot(home)
-            launch = ["env", "-u", "XDG_CONFIG_HOME", f"HOME={home}", str(binary), "--demo"]
+            launch = [
+                "env", "-u", "XDG_CONFIG_HOME", "NCM_TUI_NO_VIM_RUNTIME=1",
+                f"HOME={home}", str(binary), "--demo",
+            ]
 
         def tmux(*args):
             return subprocess.run(

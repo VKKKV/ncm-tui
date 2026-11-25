@@ -1,9 +1,13 @@
 use std::{
     borrow::Cow,
     collections::HashSet,
+    env,
     fs::File,
     io::{self, Read},
     path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -12,6 +16,9 @@ use crate::keymap::{BindingAction, Key, KeySeq, parse_keys, vim_action};
 
 const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_MAPPINGS: usize = 500;
+const RUNTIME_TIMEOUT: Duration = Duration::from_millis(3000);
+const RUNTIME_OUTPUT: usize = 2 * 1024 * 1024;
+const RUNTIME_MARKER: &str = "__NCM_TUI_VIM_MAP__";
 const DEFAULT_LEADER: &[Key] = &[(KeyCode::Char('\\'), KeyModifiers::NONE)];
 
 pub(crate) struct VimConfig {
@@ -37,19 +44,195 @@ impl Default for VimConfig {
 impl VimConfig {
     pub(crate) fn load(home: Option<&Path>, xdg_config_home: Option<&Path>) -> Self {
         let mut parser = Parser::default();
-        if let Some(home) = home {
-            parser.read(home.join(".vimrc"), Parser::vim);
+        for (path, lua) in config_paths(home, xdg_config_home) {
+            parser.read(path, if lua { Parser::lua } else { Parser::vim });
         }
-        let config_home = xdg_config_home
-            .filter(|path| !path.as_os_str().is_empty())
-            .map(Path::to_path_buf)
-            .or_else(|| home.map(|home| home.join(".config")));
-        if let Some(config_home) = config_home {
-            parser.read(config_home.join("nvim/init.vim"), Parser::vim);
-            parser.read(config_home.join("nvim/init.lua"), Parser::lua);
+        if runtime_enabled(home, xdg_config_home) {
+            if let Some(runtime) = vim_runtime(home, xdg_config_home) {
+                parser.runtime(runtime);
+            }
+            if let Some(runtime) = nvim_runtime(home, xdg_config_home) {
+                parser.runtime(runtime);
+            }
         }
         parser.config
     }
+}
+
+struct RuntimeMap {
+    lhs: String,
+    rhs: String,
+}
+
+struct Runtime {
+    source: &'static str,
+    timeout_ms: Option<u64>,
+    leader: Option<String>,
+    maps: Vec<RuntimeMap>,
+}
+
+fn config_paths(home: Option<&Path>, xdg_config_home: Option<&Path>) -> Vec<(PathBuf, bool)> {
+    let mut paths = Vec::new();
+    if let Some(home) = home {
+        paths.push((home.join(".vimrc"), false));
+        paths.push((home.join(".vim/vimrc"), false));
+        if let Some(path) = env::var_os("MYVIMRC").filter(|path| !path.is_empty()) {
+            paths.push((PathBuf::from(path), false));
+        }
+    }
+    if let Some(config_home) = xdg_config_home
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .or_else(|| home.map(|home| home.join(".config")))
+    {
+        paths.push((config_home.join("vim/vimrc"), false));
+        let app = env::var_os("NVIM_APPNAME")
+            .filter(|name| !name.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("nvim"));
+        paths.push((config_home.join(&app).join("init.vim"), false));
+        paths.push((config_home.join(app).join("init.lua"), true));
+    }
+    let mut seen = HashSet::new();
+    paths.retain(|(path, _)| seen.insert(path.clone()));
+    paths
+}
+
+fn runtime_enabled(home: Option<&Path>, xdg_config_home: Option<&Path>) -> bool {
+    if env::var_os("NCM_TUI_NO_VIM_RUNTIME").is_some() {
+        return false;
+    }
+    let Some(home) = home else {
+        return false;
+    };
+    let actual_home = env::var_os("HOME").map(PathBuf::from);
+    if actual_home.as_deref() != Some(home) {
+        return false;
+    }
+    let actual_xdg = env::var_os("XDG_CONFIG_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from);
+    actual_xdg.as_deref() == xdg_config_home
+}
+
+fn vim_config_path(home: Option<&Path>, xdg_config_home: Option<&Path>) -> Option<PathBuf> {
+    config_paths(home, xdg_config_home)
+        .into_iter()
+        .find(|(path, lua)| !lua && path.is_file())
+        .map(|(path, _)| path)
+}
+
+fn nvim_config_path(home: Option<&Path>, xdg_config_home: Option<&Path>) -> Option<PathBuf> {
+    let home = home?;
+    let config_home = xdg_config_home
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .or_else(|| Some(home.join(".config")))?;
+    let app = env::var_os("NVIM_APPNAME")
+        .filter(|name| !name.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("nvim"));
+    let dir = config_home.join(app);
+    ["init.lua", "init.vim"]
+        .into_iter()
+        .map(|name| dir.join(name))
+        .find(|path| path.is_file())
+}
+
+fn query_output(mut command: Command) -> Option<Vec<u8>> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + RUNTIME_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut output = Vec::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        stdout
+            .by_ref()
+            .take(RUNTIME_OUTPUT as u64 + 1)
+            .read_to_end(&mut output)
+            .ok()?;
+    }
+    let _ = child.wait();
+    (output.len() <= RUNTIME_OUTPUT).then_some(output)
+}
+
+fn runtime_from_marker(output: Vec<u8>, source: &'static str) -> Option<Runtime> {
+    let text = String::from_utf8(output).ok()?;
+    let (_, json) = text.rsplit_once(RUNTIME_MARKER)?;
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let maps = value
+        .get("maps")
+        .and_then(serde_json::Value::as_array)
+        .map(|maps| {
+            maps.iter()
+                .filter_map(|map| {
+                    Some(RuntimeMap {
+                        lhs: map.get("lhs")?.as_str()?.to_owned(),
+                        rhs: map.get("rhs")?.as_str()?.to_owned(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(Runtime {
+        source,
+        timeout_ms: value.get("timeout").and_then(serde_json::Value::as_u64),
+        leader: value
+            .get("leader")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+        maps,
+    })
+}
+
+fn vim_runtime(home: Option<&Path>, xdg_config_home: Option<&Path>) -> Option<Runtime> {
+    let path = vim_config_path(home, xdg_config_home)?;
+    let script = [
+        "silent echo \"",
+        RUNTIME_MARKER,
+        "\" . json_encode({\"maps\": filter(maplist(), 'v:val.mode =~# \"n\" && v:val.buffer == 0 && v:val.expr == 0 && v:val.rhs != \"\"'), \"timeout\": &timeoutlen, \"leader\": get(g:, \"mapleader\", \"\\\\\")})",
+    ]
+    .concat();
+    let mut command = Command::new("vim");
+    command
+        .args(["-es", "-Nu"])
+        .arg(path)
+        .args(["-i", "NONE", "-n"])
+        .args(["-c", "redir! > /dev/stdout"])
+        .args(["-c", &script])
+        .args(["-c", "redir END", "-c", "qa!"]);
+    runtime_from_marker(query_output(command)?, "vim runtime")
+}
+
+fn nvim_runtime(home: Option<&Path>, xdg_config_home: Option<&Path>) -> Option<Runtime> {
+    nvim_config_path(home, xdg_config_home)?;
+    // Query the maps after startup so sourced files and plugin configuration are
+    // included. The static parser remains the fallback when Neovim is unavailable.
+    let script = format!(
+        r#"lua local m=vim.api.nvim_get_keymap("n"); local out={{timeout=vim.o.timeoutlen, leader=vim.g.mapleader, maps={{}}}}; for _,x in ipairs(m) do if x.buffer==0 and x.expr==0 and type(x.rhs)=="string" and x.rhs~="" then out.maps[#out.maps+1]={{lhs=x.lhs,rhs=x.rhs}} end end; io.stdout:write("{RUNTIME_MARKER}" .. vim.fn.json_encode(out))"#
+    );
+    let mut command = Command::new("nvim");
+    command
+        .arg("--headless")
+        .arg("-c")
+        .arg(script)
+        .arg("-c")
+        .arg("qa!");
+    runtime_from_marker(query_output(command)?, "nvim runtime")
 }
 
 fn read_config(path: &Path) -> io::Result<String> {
@@ -182,6 +365,10 @@ impl Parser {
             self.config.ignored += 1;
             return;
         };
+        self.replace(keys, action);
+    }
+
+    fn replace(&mut self, keys: KeySeq, action: BindingAction) {
         if let Some((_, previous)) = self
             .config
             .bindings
@@ -191,6 +378,38 @@ impl Parser {
             *previous = action;
         } else {
             self.config.bindings.push((keys, action));
+        }
+    }
+
+    fn runtime(&mut self, runtime: Runtime) {
+        self.config.sources.push(PathBuf::from(runtime.source));
+        if let Some(timeout) = runtime.timeout_ms {
+            self.setting(Setting::Timeout, Some(&timeout.to_string()));
+        }
+        if let Some(leader) = runtime.leader {
+            self.setting(Setting::Leader, Some(&leader));
+        }
+        for map in runtime.maps {
+            let plugin_mapping = [map.lhs.to_ascii_lowercase(), map.rhs.to_ascii_lowercase()]
+                .iter()
+                .any(|text| {
+                    ["<sid>", "<plug>", "<snr>"]
+                        .iter()
+                        .any(|marker| text.contains(marker))
+                });
+            if plugin_mapping {
+                continue;
+            }
+            let Some(keys) = parse_keys(&map.lhs, &[], &[]) else {
+                continue;
+            };
+            let Some(action) = crate::keymap::vim_action(&map.rhs) else {
+                continue;
+            };
+            if !self.count_mapping() {
+                continue;
+            }
+            self.replace(keys, action);
         }
     }
 
@@ -938,6 +1157,41 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn runtime_maps_override_static_bindings() {
+        let mut parser = Parser::default();
+        parser.vim("let mapleader=' '\nnnoremap <Leader>q :tabn<CR>\n");
+        parser.runtime(Runtime {
+            source: "nvim runtime",
+            timeout_ms: Some(200),
+            leader: Some(" ".into()),
+            maps: vec![
+                RuntimeMap {
+                    lhs: " q".into(),
+                    rhs: "<Cmd>q<CR>".into(),
+                },
+                RuntimeMap {
+                    lhs: "<C-d>".into(),
+                    rhs: "<C-d>zz".into(),
+                },
+                RuntimeMap {
+                    lhs: "x".into(),
+                    rhs: "gcc".into(),
+                },
+            ],
+        });
+        assert_eq!(parser.config.timeout_ms, 200);
+        assert_eq!(
+            parser.config.sources.last().unwrap(),
+            Path::new("nvim runtime")
+        );
+        assert_eq!(
+            parser.config.bindings,
+            [binding(" q", Quit), binding("<C-d>", HalfPage(1))]
+        );
+        assert_eq!(parser.config.ignored, 0);
     }
 
     #[test]

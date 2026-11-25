@@ -50,7 +50,7 @@ def smoke(binary, output):
             home.mkdir()
             command = (
                 f"while ! test -e {shlex.quote(str(start))}; do sleep 0.05; done; "
-                f"env -u XDG_CONFIG_HOME HOME={shlex.quote(str(home))} "
+                f"env -u XDG_CONFIG_HOME NCM_TUI_NO_VIM_RUNTIME=1 HOME={shlex.quote(str(home))} "
                 f"TERM=tmux-256color {shlex.quote(str(binary))} --demo; "
                 f"printf '%s\\n' \"$?\" > {shlex.quote(str(status))}"
             )

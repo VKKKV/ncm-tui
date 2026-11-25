@@ -112,31 +112,43 @@ because the marker is written when the daily playback starts.
 
 ## Vim keymap bridge
 
-At startup the TUI reads these entry files in order:
+At startup the TUI discovers the active user configuration instead of assuming
+one fixed path:
 
-1. `$HOME/.vimrc`
-2. `${XDG_CONFIG_HOME:-$HOME/.config}/nvim/init.vim`
-3. `${XDG_CONFIG_HOME:-$HOME/.config}/nvim/init.lua`
+1. `$HOME/.vimrc`, then `$HOME/.vim/vimrc`
+2. `$MYVIMRC` when set
+3. `${XDG_CONFIG_HOME:-$HOME/.config}/vim/vimrc`
+4. `${XDG_CONFIG_HOME:-$HOME/.config}/${NVIM_APPNAME:-nvim}/init.vim`
+5. `${XDG_CONFIG_HOME:-$HOME/.config}/${NVIM_APPNAME:-nvim}/init.lua`
 
-The bridge combines both Neovim entry files with `.vimrc`. Later recognized
-bindings replace earlier bindings with the same normalized keys. `mapleader`
-and `maplocalleader` apply as they are read, and the last `timeoutlen` value
-sets the wait for all sequences.
+When Vim or Neovim config files exist and the corresponding editor is on
+`PATH`, the TUI runs one headless query per editor after startup. It reads the
+actual normal-mode maps and the effective `timeoutlen`/`mapleader`, so maps
+created by sourced files or plugin `config` functions are included. Each query
+has a 3-second timeout; if an editor is unavailable, the static parser is the
+fallback. This runs the user's editor configuration, so plugin startup side
+effects are the same as starting that editor normally. Set
+`NCM_TUI_NO_VIM_RUNTIME=1` to force the static read-only parser.
 
-Static normal-mode maps can inherit movement, half-page scrolling, tabs,
+The static parser reads the discovered entry files, then Vim runtime maps and
+Neovim runtime maps are merged last. Neovim settings win when both are present.
+Later supported bindings replace earlier bindings with the same normalized
+keys. `mapleader`, `maplocalleader`, and `timeoutlen` from runtime are
+authoritative. Static maps can inherit movement, half-page scrolling, tabs,
 left/right focus, search, the command line, quit, and Help. For example, a Vim
 `<Leader>tn` map to `:tabn<CR>` cycles tabs, and `<C-d>zz` keeps half-page
-down. Function or expression mappings, buffer-local mappings, includes, and
-RHS commands without a TUI equivalent are skipped. The default bindings stay
-available unless a supported user map replaces them. Help reports ignored mappings
-separately from parse warnings. The bridge reads strings
-and settings from the entry files as data. See [the supported syntax and actions][vim].
+down. Function or expression mappings, buffer-local mappings, and RHS commands
+without a TUI equivalent are skipped. The default bindings stay available
+unless a supported user map replaces them. Help reports ignored mappings
+separately from parse warnings. See [the supported syntax and actions][vim].
 
 The default sequence timeout is 300 ms. A configured `timeoutlen` is clamped
 to 50–1000 ms. With a Space leader, pressing Space alone toggles playback
 after the timeout if it starts a longer binding. Without a longer match, the
 toggle is immediate. Browse the loaded paths, effective timeout, and imported
-bindings in Help with `j` and `k`. Restart the TUI to reload the files.
+bindings in Help with `j` and `k`. `vim runtime` and `nvim runtime` appear as
+sources when the corresponding headless query succeeded. Restart the TUI to
+reload the files or runtime maps.
 
 ## Backend compatibility and timing
 
