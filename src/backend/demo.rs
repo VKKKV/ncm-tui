@@ -160,7 +160,7 @@ impl Backend for Demo {
                 self.queue.clone_from(tracks);
                 self.select(0);
             }
-            Request::StartPlaylist(list, _) => {
+            Request::StartPlaylist(list) => {
                 if !self.playlists.iter().any(|playlist| playlist.id == list.id) {
                     return Err(Error::InvalidRequest("Unknown demo playlist".to_owned()));
                 }
@@ -172,6 +172,17 @@ impl Backend for Demo {
                     return Err(Error::InvalidRequest("Unknown demo album".to_owned()));
                 }
                 self.queue.clone_from(&self.songs);
+                self.select(0);
+            }
+            Request::PlaylistTracks(list) => {
+                if !self.playlists.iter().any(|playlist| playlist.id == list.id) {
+                    return Err(Error::InvalidRequest("Unknown demo playlist".to_owned()));
+                }
+                return Ok(Reply::Tracks(self.songs.clone()));
+            }
+            Request::PlayStandalone(track) => {
+                self.queue.clear();
+                self.queue.push(track.clone());
                 self.select(0);
             }
         }

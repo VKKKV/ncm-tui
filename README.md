@@ -80,12 +80,16 @@ Playback rules for lists are fixed:
 | Saved playlists (`playlist collected`) | sequential |
 | Saved albums (`album collected`, with fallbacks) | sequential |
 
-The adapter calls `mode list` / `mode random` when the installed command tree
-provides them. Saved albums fall back to `user albums` and `album list` when
-`album collected` is unavailable. If `mode random` is missing, a liked-playlist
-start fails with an explicit error instead of silently using sequential order.
-If a sequential `mode` command is missing, queue order and `play --playlist`
-still provide the sequential behavior.
+Saved albums fall back to `user albums` and `album list` when
+`album collected` is unavailable. Sequential sources call `mode list` when the
+installed command tree provides it; queue order and `play --playlist` still
+provide sequential behavior when it does not.
+
+The liked playlist is shuffled in the TUI rather than delegated to a
+`ncm-cli` mode command. The app fetches the playlist tracks, clears the queue,
+plays one random track, and picks another random track when the current one
+ends. This keeps shuffle independent of optional CLI commands. Pressing a
+different track or starting another source cancels the local shuffle session.
 
 The daily-to-liked handoff watches the final daily track. It does not trigger
 when an earlier daily track ends. A manual track change during the daily queue

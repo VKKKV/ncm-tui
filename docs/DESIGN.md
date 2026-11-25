@@ -31,7 +31,8 @@ short stub, no card chrome, no rounded boxes.
   - `user favorite`
   - `playlist collected`, `playlist tracks --playlistId <id>`
   - `album collected` (fallbacks: `user albums`, `album list`), `album tracks --albumId <id>`
-  - `mode list`, `mode random` (optional dynamic commands)
+  - `mode list` (optional dynamic command; queue order is the fallback)
+  - `playlist tracks` feeds the local liked-shuffle session; `album tracks` feeds the sequential album queue
   - `login --check`
 - Non-playback commands may require `--userInput "<short intent>"`; make this a
   compatibility switch, default on for search/recommend/user/playlist queries. On explicit
@@ -134,8 +135,9 @@ Tabs: `now`, `search`, `queue`, `lists`, `help`.
 - `queue`: queue rows with current marker; `x` clears after a confirm.
 - `lists`: daily recommendation tracks, the liked playlist, saved playlists, saved
   albums, and search playlists. `u` refreshes favorites, `d` refreshes daily. Selecting
-  the liked playlist starts shuffle; saved playlists/albums start sequential; the selected
-  playlist or album feeds the right cover panel.
+  the liked playlist starts a local shuffle session (one track at a time, random next);
+  saved playlists/albums start sequential; the selected playlist or album feeds the
+  right cover panel.
 - First launch each local day forces daily playback in sequential order. When the final
   daily track ends, the app starts the liked playlist in shuffle mode. The daily marker
   is runtime state under `$XDG_STATE_HOME/ncm-tui`, not a settings file.

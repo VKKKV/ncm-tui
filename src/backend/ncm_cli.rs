@@ -11,7 +11,7 @@ use std::{
 use serde_json::Value;
 
 use super::{Backend, Error, Reply, Request, json};
-use crate::model::{Album, BackendStatus, PlayMode, Playlist, Track};
+use crate::model::{Album, BackendStatus, Playlist, Track};
 
 const STATE_TIMEOUT: Duration = Duration::from_secs(4);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
@@ -255,18 +255,12 @@ impl NcmCli {
         }
     }
 
-    fn set_mode(&mut self, mode: PlayMode, deadline: Instant) -> Result<(), Error> {
-        let candidates: &[(&'static str, &[&str])] = match mode {
-            PlayMode::Sequential => &[
-                ("mode list", &["mode", "list"]),
-                ("mode order", &["mode", "order"]),
-                ("mode sequential", &["mode", "sequential"]),
-            ],
-            PlayMode::Shuffle => &[
-                ("mode random", &["mode", "random"]),
-                ("mode shuffle", &["mode", "shuffle"]),
-            ],
-        };
+    fn set_sequential_mode(&mut self, deadline: Instant) -> Result<(), Error> {
+        let candidates: &[(&'static str, &[&str])] = &[
+            ("mode list", &["mode", "list"]),
+            ("mode order", &["mode", "order"]),
+            ("mode sequential", &["mode", "sequential"]),
+        ];
         for (operation, args) in candidates {
             match self.request(operation, args, None, deadline) {
                 Ok(_) => return Ok(()),
@@ -274,14 +268,13 @@ impl NcmCli {
                 Err(error) => return Err(error),
             }
         }
-        Err(Error::Unsupported(format!(
-            "mode {} (required for this playback rule)",
-            mode.cli_value()
-        )))
+        Err(Error::Unsupported(
+            "mode list (required for sequential playback)".to_owned(),
+        ))
     }
 
-    fn soft_mode(&mut self, mode: PlayMode, deadline: Instant) -> Result<(), Error> {
-        match self.set_mode(mode, deadline) {
+    fn soft_sequential_mode(&mut self, deadline: Instant) -> Result<(), Error> {
+        match self.set_sequential_mode(deadline) {
             Ok(()) | Err(Error::Unsupported(_)) => Ok(()),
             Err(error @ Error::Setup(_)) => Err(error),
             Err(_) => Ok(()),
@@ -316,6 +309,15 @@ impl NcmCli {
         Ok(())
     }
 
+    fn play_standalone(&mut self, track: &Track, deadline: Instant) -> Result<(), Error> {
+        if let Err(error) = self.clear_queue(deadline)
+            && matches!(error, Error::Setup(_))
+        {
+            return Err(error);
+        }
+        self.play_track(track, deadline)
+    }
+
     fn start_daily(&mut self, tracks: &[Track], deadline: Instant) -> Result<(), Error> {
         let tracks = tracks
             .iter()
@@ -327,7 +329,7 @@ impl NcmCli {
                 "No playable daily recommendations".to_owned(),
             ));
         };
-        self.soft_mode(PlayMode::Sequential, deadline)?;
+        self.soft_sequential_mode(deadline)?;
         if let Err(error) = self.replace_queue(&tracks, deadline) {
             let _ = self.clear_queue(deadline);
             return Err(error);
@@ -335,12 +337,7 @@ impl NcmCli {
         self.play_track(first, deadline)
     }
 
-    fn start_playlist(
-        &mut self,
-        list: &Playlist,
-        mode: PlayMode,
-        deadline: Instant,
-    ) -> Result<(), Error> {
+    fn start_playlist(&mut self, list: &Playlist, deadline: Instant) -> Result<(), Error> {
         let tracks = self.playlist_tracks(list, deadline)?;
         let Some(first) = tracks
             .iter()
@@ -352,10 +349,7 @@ impl NcmCli {
             ));
         };
         let args = with_ids(vec!["play", "--playlist"], &list.id, &list.original_id)?;
-        match mode {
-            PlayMode::Shuffle => self.set_mode(PlayMode::Shuffle, deadline)?,
-            PlayMode::Sequential => self.soft_mode(PlayMode::Sequential, deadline)?,
-        }
+        self.soft_sequential_mode(deadline)?;
         self.request("play playlist", &args, None, deadline)?;
         self.play_track(&first, deadline)
     }
@@ -371,7 +365,7 @@ impl NcmCli {
                 "No playable tracks in this album".to_owned(),
             ));
         };
-        self.soft_mode(PlayMode::Sequential, deadline)?;
+        self.soft_sequential_mode(deadline)?;
         if let Err(error) = self.replace_queue(&tracks, deadline) {
             let _ = self.clear_queue(deadline);
             return Err(error);
@@ -405,7 +399,7 @@ impl Backend for NcmCli {
     fn call(&mut self, request: &Request) -> Result<Reply, Error> {
         let timeout = match request {
             Request::State => STATE_TIMEOUT,
-            Request::StartDaily(_) | Request::StartPlaylist(_, _) | Request::StartAlbum(_) => {
+            Request::StartDaily(_) | Request::StartPlaylist(_) | Request::StartAlbum(_) => {
                 BULK_TIMEOUT
             }
             _ => COMMAND_TIMEOUT,
@@ -478,13 +472,17 @@ impl Backend for NcmCli {
             StartDaily(tracks) => {
                 return self.start_daily(tracks, deadline).map(|_| Reply::Ack);
             }
-            StartPlaylist(list, mode) => {
-                return self
-                    .start_playlist(list, *mode, deadline)
-                    .map(|_| Reply::Ack);
+            StartPlaylist(list) => {
+                return self.start_playlist(list, deadline).map(|_| Reply::Ack);
             }
             StartAlbum(album) => {
                 return self.start_album(album, deadline).map(|_| Reply::Ack);
+            }
+            PlaylistTracks(list) => {
+                return self.playlist_tracks(list, deadline).map(Reply::Tracks);
+            }
+            PlayStandalone(track) => {
+                return self.play_standalone(track, deadline).map(|_| Reply::Ack);
             }
             Lyrics(id) => {
                 return json::lyrics(&self.request(
@@ -1105,10 +1103,7 @@ mod tests {
         assert_eq!(albums[0].artist, "周杰伦");
 
         assert_ack(&mut cli, StartDaily(daily));
-        assert_ack(
-            &mut cli,
-            StartPlaylist(favorites[0].clone(), PlayMode::Shuffle),
-        );
+        assert_ack(&mut cli, StartPlaylist(favorites[0].clone()));
         assert_ack(&mut cli, StartAlbum(albums[0].clone()));
 
         let argv = dir.read_argv();
@@ -1133,7 +1128,7 @@ mod tests {
                 "--userInput",
                 "List playlist tracks",
             ]),
-            tail(&["mode", "random"]),
+            tail(&["mode", "list"]),
             tail(&["play", "--playlist", "--encrypted-id", "42"]),
             tail(&[
                 "play",
@@ -1179,13 +1174,32 @@ mod tests {
             ]),
         ];
         assert_eq!(&argv[argv.len() - expected.len()..], expected);
+    }
 
+    #[test]
+    fn standalone_playback_clears_the_queue_first() {
+        use Request::*;
         let dir = TestDir::new();
-        let mut strict = fake(&dir, "unsupported-mode", false);
-        assert!(matches!(
-            strict.call(&StartPlaylist(favorites[0].clone(), PlayMode::Shuffle)),
-            Err(Error::Unsupported(message)) if message.contains("mode")
-        ));
+        let mut cli = fake(&dir, "", false);
+        let Reply::Tracks(tracks) = cli.call(&Daily).unwrap() else {
+            panic!("daily")
+        };
+        assert_ack(&mut cli, PlayStandalone(tracks[0].clone()));
+        let argv = dir.read_argv();
+        assert_eq!(
+            argv[argv.len() - 2..],
+            [
+                vec!["--output", "json", "queue", "clear"],
+                vec![
+                    "--output",
+                    "json",
+                    "play",
+                    "--song",
+                    "--encrypted-id",
+                    "daily"
+                ]
+            ]
+        );
     }
 
     #[test]

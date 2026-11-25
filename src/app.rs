@@ -14,7 +14,7 @@ use crate::{
     daily::DailyGate,
     input::{Action, Input},
     keymap::Keymap,
-    model::{Album, BackendStatus, Lyric, PlayMode, Playback, Playlist, Track},
+    model::{Album, BackendStatus, Lyric, Playback, Playlist, Track},
     ui::{self, Row, View},
 };
 
@@ -66,6 +66,14 @@ impl<'a> CoverItem<'a> {
 struct Work {
     request: Request,
     generation: u64,
+}
+
+struct ShuffleSession {
+    tracks: Vec<Track>,
+    expected: Option<Track>,
+    last_index: Option<usize>,
+    seen: bool,
+    grace: Option<Instant>,
 }
 
 type BackendReply = (Work, Result<Reply, Error>);
@@ -165,6 +173,8 @@ pub struct App {
     daily_play_after_load: bool,
     daily_start_is_auto: bool,
     liked_play_after_load: bool,
+    liked_tracks_waiting: bool,
+    shuffle: Option<ShuffleSession>,
     daily_chain_active: bool,
     daily_chain_seen: bool,
     daily_chain_last_seen: bool,
@@ -233,6 +243,8 @@ impl App {
             daily_play_after_load: false,
             daily_start_is_auto: false,
             liked_play_after_load: false,
+            liked_tracks_waiting: false,
+            shuffle: None,
             daily_chain_active: false,
             daily_chain_seen: false,
             daily_chain_last_seen: false,
@@ -392,7 +404,8 @@ impl App {
             | Request::Daily
             | Request::Favorites
             | Request::SavedPlaylists
-            | Request::SavedAlbums => {
+            | Request::SavedAlbums
+            | Request::PlaylistTracks(_) => {
                 let kind = std::mem::discriminant(&request);
                 self.jobs
                     .retain(|job| std::mem::discriminant(&job.request) != kind);
@@ -410,6 +423,7 @@ impl App {
                     | Request::Favorites
                     | Request::SavedPlaylists
                     | Request::SavedAlbums
+                    | Request::PlaylistTracks(_)
                     | Request::SearchPlaylist(_)
             )
         };
@@ -473,6 +487,11 @@ impl App {
                 self.notices[QUEUE] = None;
                 self.update_rows();
             }
+            (PlaylistTracks(_), Ok(Reply::Tracks(tracks))) => {
+                if std::mem::take(&mut self.liked_tracks_waiting) {
+                    self.begin_shuffle(tracks, now);
+                }
+            }
             (Daily, Ok(Reply::Tracks(tracks))) => {
                 self.remember_tracks(&tracks);
                 self.daily = tracks;
@@ -505,7 +524,8 @@ impl App {
                 let start = std::mem::take(&mut self.liked_play_after_load);
                 if start {
                     if let Some(list) = self.favorites.first().cloned() {
-                        self.enqueue(Request::StartPlaylist(list, PlayMode::Shuffle), 0);
+                        self.liked_tracks_waiting = true;
+                        self.enqueue(Request::PlaylistTracks(list), 0);
                     } else {
                         self.message = Some("Liked playlist is empty or unavailable".into());
                     }
@@ -583,11 +603,8 @@ impl App {
                 self.refresh_state();
                 self.enqueue(Queue, 0);
             }
-            (StartPlaylist(_, mode), Ok(Reply::Ack)) => {
-                self.message = Some(match mode {
-                    PlayMode::Shuffle => "Liked playlist started in shuffle mode".into(),
-                    PlayMode::Sequential => "Playlist started in sequential mode".into(),
-                });
+            (StartPlaylist(_), Ok(Reply::Ack)) => {
+                self.message = Some("Playlist started in sequential mode".into());
                 self.last_played = None;
                 self.refresh_state();
                 self.enqueue(Queue, 0);
@@ -595,6 +612,10 @@ impl App {
             (StartAlbum(_), Ok(Reply::Ack)) => {
                 self.message = Some("Album started in sequential mode".into());
                 self.last_played = None;
+                self.refresh_state();
+                self.enqueue(Queue, 0);
+            }
+            (PlayStandalone(_), Ok(Reply::Ack)) => {
                 self.refresh_state();
                 self.enqueue(Queue, 0);
             }
@@ -633,6 +654,8 @@ impl App {
             self.daily_play_after_load = false;
             self.daily_start_is_auto = false;
             self.liked_play_after_load = false;
+            self.liked_tracks_waiting = false;
+            self.shuffle = None;
             self.daily_chain_active = false;
             self.daily_chain_grace = None;
             self.update_rows();
@@ -665,6 +688,10 @@ impl App {
                 self.daily_chain_active = false;
                 self.daily_chain_grace = None;
                 self.message = Some(format!("Daily: {text}"));
+            }
+            Request::PlaylistTracks(_) => {
+                self.liked_tracks_waiting = false;
+                self.message = Some(format!("Liked playlist: {text}"));
             }
             Request::Lyrics(_) => self.message = Some(format!("Lyrics: {text}")),
             _ => self.message = Some(text),
@@ -764,6 +791,7 @@ impl App {
         self.playback = playback;
         self.sampled = now;
         self.update_daily_chain(now);
+        self.update_shuffle_session(now);
         self.update_rows();
     }
 
@@ -961,10 +989,81 @@ impl App {
 
     fn play_liked(&mut self) {
         if let Some(list) = self.favorites.first().cloned() {
-            self.enqueue(Request::StartPlaylist(list, PlayMode::Shuffle), 0);
+            self.liked_tracks_waiting = true;
+            self.enqueue(Request::PlaylistTracks(list), 0);
         } else {
             self.liked_play_after_load = true;
             self.enqueue(Request::Favorites, 0);
+        }
+    }
+
+    fn begin_shuffle(&mut self, tracks: Vec<Track>, now: Instant) {
+        let tracks = tracks
+            .into_iter()
+            .filter(|track| track.playable && !track.id.is_empty())
+            .collect::<Vec<_>>();
+        if tracks.is_empty() {
+            self.message = Some("Liked playlist has no playable tracks".into());
+            return;
+        }
+        self.shuffle = Some(ShuffleSession {
+            tracks,
+            expected: None,
+            last_index: None,
+            seen: false,
+            grace: None,
+        });
+        self.message = Some("Liked playlist started in shuffle mode".into());
+        self.next_shuffle_track(now);
+    }
+
+    fn next_shuffle_track(&mut self, now: Instant) {
+        let Some(session) = self.shuffle.as_mut() else {
+            return;
+        };
+        if session.tracks.is_empty() {
+            return;
+        }
+        let index = random_index(session.tracks.len(), session.last_index);
+        let track = session.tracks[index].clone();
+        session.expected = Some(track.clone());
+        session.last_index = Some(index);
+        session.seen = false;
+        session.grace = Some(now + Duration::from_secs(6));
+        self.enqueue(Request::PlayStandalone(track), 0);
+    }
+
+    fn update_shuffle_session(&mut self, now: Instant) {
+        let Some(session) = self.shuffle.as_ref() else {
+            return;
+        };
+        let expected = session.expected.clone();
+        let seen = session.seen;
+        let grace = session.grace;
+        let Some(track) = self.playback.track.clone() else {
+            if seen {
+                self.next_shuffle_track(now);
+            } else if grace.is_some_and(|until| now >= until) {
+                self.shuffle = None;
+            }
+            return;
+        };
+        let matches = expected
+            .as_ref()
+            .is_some_and(|expected| same_track(expected, &track));
+        if matches {
+            if let Some(session) = self.shuffle.as_mut() {
+                session.seen = true;
+                session.grace = None;
+            }
+            if !self.playback.playing
+                && track.duration > 0.0
+                && self.playback.position >= (track.duration - 0.75).max(0.0)
+            {
+                self.next_shuffle_track(now);
+            }
+        } else if seen || grace.is_none_or(|until| now >= until) {
+            self.shuffle = None;
         }
     }
 
@@ -1054,6 +1153,7 @@ impl App {
                 },
                 0,
             ),
+            Action::Next if self.shuffle.is_some() => self.next_shuffle_track(Instant::now()),
             Action::Next => self.enqueue(Request::Next, 0),
             Action::Prev => self.enqueue(Request::Prev, 0),
             Action::AdjustVolume(delta) => {
@@ -1104,12 +1204,13 @@ impl App {
                 }
                 ListEntry::Favorite(index) => {
                     if let Some(list) = self.favorites.get(index).cloned() {
-                        self.enqueue(Request::StartPlaylist(list, PlayMode::Shuffle), 0);
+                        self.liked_tracks_waiting = true;
+                        self.enqueue(Request::PlaylistTracks(list), 0);
                     }
                 }
                 ListEntry::SavedPlaylist(index) => {
                     if let Some(list) = self.saved_playlists.get(index).cloned() {
-                        self.enqueue(Request::StartPlaylist(list, PlayMode::Sequential), 0);
+                        self.enqueue(Request::StartPlaylist(list), 0);
                     }
                 }
                 ListEntry::SavedAlbum(index) => {
@@ -1119,7 +1220,7 @@ impl App {
                 }
                 ListEntry::SearchPlaylist(index) => {
                     if let Some(list) = self.playlists.get(index).cloned() {
-                        self.enqueue(Request::StartPlaylist(list, PlayMode::Sequential), 0);
+                        self.enqueue(Request::StartPlaylist(list), 0);
                     }
                 }
             }
@@ -1289,6 +1390,20 @@ fn song_row(track: &Track) -> Row {
 fn same_track(left: &Track, right: &Track) -> bool {
     (!left.id.is_empty() && left.id == right.id)
         || (!left.title.is_empty() && left.title == right.title)
+}
+
+fn random_index(len: usize, avoid: Option<usize>) -> usize {
+    if len <= 1 {
+        return 0;
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos() as u64);
+    let mut index = (nanos ^ (nanos >> 17) ^ u64::from(std::process::id())) as usize % len;
+    if Some(index) == avoid {
+        index = (index + 1) % len;
+    }
+    index
 }
 
 fn playlist_row(list: &Playlist, kind: &str) -> Row {
@@ -1608,7 +1723,44 @@ mod tests {
         assert!(
             app.jobs
                 .iter()
-                .any(|job| matches!(job.request, Request::StartPlaylist(_, PlayMode::Shuffle)))
+                .any(|job| matches!(job.request, Request::PlaylistTracks(_)))
+        );
+        assert!(app.liked_tracks_waiting);
+        app.complete(
+            Work {
+                request: Request::PlaylistTracks(Playlist::default()),
+                generation: 0,
+            },
+            Ok(Reply::Tracks(vec![Track {
+                id: "liked-a".into(),
+                title: "Liked A".into(),
+                duration: 120.0,
+                playable: true,
+                ..Track::default()
+            }])),
+            Instant::now(),
+        );
+        assert!(app.shuffle.is_some());
+        assert!(
+            app.jobs
+                .iter()
+                .any(|job| matches!(job.request, Request::PlayStandalone(_)))
+        );
+        let expected = app.shuffle.as_ref().unwrap().expected.clone().unwrap();
+        app.jobs.clear();
+        app.update_playback(
+            Playback {
+                track: Some(expected),
+                position: 120.0,
+                playing: false,
+                ..Playback::default()
+            },
+            Instant::now() + Duration::from_secs(10),
+        );
+        assert!(
+            app.jobs
+                .iter()
+                .any(|job| matches!(job.request, Request::PlayStandalone(_)))
         );
 
         app.daily_chain_active = true;
@@ -1632,7 +1784,7 @@ mod tests {
         assert!(
             !app.jobs
                 .iter()
-                .any(|job| matches!(job.request, Request::StartPlaylist(_, PlayMode::Shuffle)))
+                .any(|job| matches!(job.request, Request::PlaylistTracks(_)))
         );
 
         let first = Track {
@@ -1668,7 +1820,7 @@ mod tests {
         assert!(
             !app.jobs
                 .iter()
-                .any(|job| matches!(job.request, Request::StartPlaylist(_, PlayMode::Shuffle)))
+                .any(|job| matches!(job.request, Request::PlaylistTracks(_)))
         );
     }
 
@@ -1719,7 +1871,7 @@ mod tests {
         assert!(
             app.jobs
                 .iter()
-                .any(|job| matches!(job.request, Request::StartPlaylist(_, PlayMode::Shuffle)))
+                .any(|job| matches!(job.request, Request::PlaylistTracks(_)))
         );
         app.jobs.clear();
         app.selected[LISTS] = 2;
@@ -1727,7 +1879,7 @@ mod tests {
         assert!(
             app.jobs
                 .iter()
-                .any(|job| matches!(job.request, Request::StartPlaylist(_, PlayMode::Sequential)))
+                .any(|job| matches!(job.request, Request::StartPlaylist(_)))
         );
         app.jobs.clear();
         app.selected[LISTS] = 3;

@@ -26,21 +26,6 @@ pub struct Album {
     pub cover: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlayMode {
-    Sequential,
-    Shuffle,
-}
-
-impl PlayMode {
-    pub fn cli_value(self) -> &'static str {
-        match self {
-            Self::Sequential => "list",
-            Self::Shuffle => "random",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct Playback {
     pub track: Option<Track>,
