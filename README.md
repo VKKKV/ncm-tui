@@ -58,6 +58,13 @@ count that starts with `1`–`5`, prefix it with `0` (`03j` moves three rows).
 In Lists, `/` searches playlists. Elsewhere it searches songs. Press `Enter` on
 an available song or playlist to play it. A dimmed song is unavailable.
 
+Playback pauses automatically when the reported position stops advancing for
+five seconds while the backend says it is playing, or when `state` requests time
+out. The status line shows `buffering`; the TUI waits four seconds, probes with
+`resume`, and clears the buffer state once the position advances. Manual
+play/pause, next/previous, seek, or starting another track cancels the automatic
+buffer state.
+
 `A` opens the current song's album as a song list in Lists. The album view uses
 the album cover in the right panel; `f` favorites the open album and `Esc`
 returns to the saved-list view. `:album` does the same as `A`. If playback state

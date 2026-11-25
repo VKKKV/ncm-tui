@@ -56,7 +56,9 @@ pub(super) fn bottom(frame: &mut Frame, area: Rect, view: &View<'_>) {
         return;
     }
     let (dot, backend, style) = backend(view.status);
-    let playing = if view.playback.playing {
+    let playing = if view.buffering {
+        "buffering"
+    } else if view.playback.playing {
         "playing"
     } else if view.playback.track.is_some() {
         "paused"

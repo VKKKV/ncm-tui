@@ -141,6 +141,11 @@ Tabs: `now`, `search`, `queue`, `lists`, `help`.
   saved playlists/albums start sequential; the selected playlist or album feeds the
   right cover panel. `A` opens the current track's album as a track list; `f` favorites
   that album and `Esc` returns to the saved-list view.
+- Automatic buffering: when a playing track's reported position stays unchanged for
+  five seconds, or a `state` poll fails transiently, the TUI sends `pause`, marks the
+  status line `buffering`, and retries with `resume` every four seconds. It clears the
+  buffer state when the reported position advances; manual playback, seek, next/prev,
+  or a new selection cancels it.
 - First launch each local day forces daily playback in sequential order. When the final
   daily track ends, the app starts the liked playlist in shuffle mode. The daily marker
   is runtime state under `$XDG_STATE_HOME/ncm-tui`, not a settings file.

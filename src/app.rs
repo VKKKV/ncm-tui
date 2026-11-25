@@ -19,6 +19,9 @@ use crate::{
 };
 
 const POLL: Duration = Duration::from_millis(1750);
+const STALL_AFTER: Duration = Duration::from_secs(5);
+const BUFFER_RETRY: Duration = Duration::from_secs(4);
+const RESUME_GRACE: Duration = Duration::from_secs(6);
 const MAX_PENDING: usize = 32;
 const SEARCH: usize = 1;
 const QUEUE: usize = 2;
@@ -80,6 +83,19 @@ struct AlbumView {
     album: Album,
     tracks: Vec<Track>,
     loading: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum BufferState {
+    Idle,
+    Paused { retry_at: Instant, position: f64 },
+    Probing { deadline: Instant, position: f64 },
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ProgressSample {
+    position: f64,
+    at: Instant,
 }
 
 type BackendReply = (Work, Result<Reply, Error>);
@@ -187,6 +203,8 @@ pub struct App {
     daily_chain_last_seen: bool,
     daily_last: Option<Track>,
     daily_chain_grace: Option<Instant>,
+    buffer: BufferState,
+    progress: Option<ProgressSample>,
     rows: [Vec<Row>; 5],
     query: String,
     playlist_query: String,
@@ -258,6 +276,8 @@ impl App {
             daily_chain_last_seen: false,
             daily_last: None,
             daily_chain_grace: None,
+            buffer: BufferState::Idle,
+            progress: None,
             rows: Default::default(),
             query: String::new(),
             playlist_query: String::new(),
@@ -304,6 +324,7 @@ impl App {
                 || !self.jobs.is_empty()
                 || self.album.busy
                 || self.playlist.busy,
+            buffering: !matches!(self.buffer, BufferState::Idle),
             playlist_title: self.cover_item().map(CoverItem::title),
             playlist_label: self.cover_item().map_or("PLAYLIST", CoverItem::label),
             lists_title: self
@@ -335,6 +356,9 @@ impl App {
 
     pub fn tick(&mut self, now: Instant) -> bool {
         let mut dirty = self.album.tick() | self.playlist.tick();
+        if self.check_buffering(now) {
+            dirty = true;
+        }
         if self
             .input
             .deadline()
@@ -713,12 +737,30 @@ impl App {
             self.shuffle = None;
             self.daily_chain_active = false;
             self.daily_chain_grace = None;
+            self.buffer = BufferState::Idle;
+            self.progress = None;
             self.update_rows();
             return;
         }
         let text = error.to_string();
         match request {
-            Request::Probe | Request::State => self.status = BackendStatus::Error(text),
+            Request::Probe => self.status = BackendStatus::Error(text),
+            Request::State => {
+                let transient = matches!(
+                    &error,
+                    Error::Timeout(_)
+                        | Error::Process(_)
+                        | Error::Exit(_)
+                        | Error::InvalidResponse(_)
+                );
+                if transient && self.playback.playing && matches!(self.buffer, BufferState::Idle) {
+                    self.pause_for_buffer(
+                        Instant::now(),
+                        "Network stall detected: paused for buffering",
+                    );
+                }
+                self.status = BackendStatus::Error(text);
+            }
             Request::Search(_) => self.notices[SEARCH] = Some(text),
             Request::Queue => self.notices[QUEUE] = Some(text),
             Request::Daily => {
@@ -834,6 +876,9 @@ impl App {
             (old, new) => old.is_some() != new.is_some(),
         };
         if changed_track {
+            if playback.track.is_some() {
+                self.cancel_buffering();
+            }
             self.lyrics.clear();
             self.jobs
                 .retain(|job| !matches!(job.request, Request::Lyrics(_)));
@@ -854,6 +899,7 @@ impl App {
         }
         self.playback = playback;
         self.sampled = now;
+        self.observe_progress(now);
         self.update_daily_chain(now);
         self.update_shuffle_session(now);
         self.update_rows();
@@ -906,6 +952,100 @@ impl App {
         {
             self.finish_daily_chain();
         }
+    }
+
+    fn observe_progress(&mut self, now: Instant) {
+        if !matches!(self.buffer, BufferState::Idle)
+            || !self.playback.playing
+            || self.playback.track.is_none()
+            || self.near_end()
+        {
+            if !self.playback.playing {
+                self.progress = None;
+            }
+            return;
+        }
+        let position = self.playback.position;
+        match self.progress {
+            None => self.progress = Some(ProgressSample { position, at: now }),
+            Some(sample) if (position - sample.position).abs() > 0.25 => {
+                self.progress = Some(ProgressSample { position, at: now });
+            }
+            Some(sample) if now.saturating_duration_since(sample.at) >= STALL_AFTER => {
+                self.pause_for_buffer(now, "Network stall detected: paused for buffering");
+            }
+            _ => {}
+        }
+    }
+
+    fn check_buffering(&mut self, now: Instant) -> bool {
+        match self.buffer {
+            BufferState::Idle => {
+                if self.playback.playing
+                    && !self.near_end()
+                    && self.progress.is_some_and(|sample| {
+                        now.saturating_duration_since(sample.at) >= STALL_AFTER
+                    })
+                {
+                    self.pause_for_buffer(now, "Network stall detected: paused for buffering");
+                    true
+                } else {
+                    false
+                }
+            }
+            BufferState::Paused { retry_at, position } => {
+                if now >= retry_at {
+                    self.buffer = BufferState::Probing {
+                        deadline: now + RESUME_GRACE,
+                        position,
+                    };
+                    self.enqueue(Request::Resume, 0);
+                    self.message = Some("Probing network after buffer…".into());
+                    true
+                } else {
+                    false
+                }
+            }
+            BufferState::Probing { deadline, position } => {
+                if self.playback.playing && self.playback.position > position + 0.25 {
+                    self.buffer = BufferState::Idle;
+                    self.progress = Some(ProgressSample {
+                        position: self.playback.position,
+                        at: now,
+                    });
+                    self.message = Some("Playback resumed".into());
+                    true
+                } else if now >= deadline {
+                    self.pause_for_buffer(now, "Still buffering: paused again");
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    fn pause_for_buffer(&mut self, now: Instant, message: &str) {
+        self.buffer = BufferState::Paused {
+            retry_at: now + BUFFER_RETRY,
+            position: self.playback.position,
+        };
+        self.progress = None;
+        self.enqueue(Request::Pause, 0);
+        self.message = Some(message.into());
+    }
+
+    fn cancel_buffering(&mut self) {
+        if !matches!(self.buffer, BufferState::Idle) {
+            self.buffer = BufferState::Idle;
+            self.progress = None;
+        }
+    }
+
+    fn near_end(&self) -> bool {
+        self.playback.track.as_ref().is_some_and(|track| {
+            track.duration > 0.0 && self.playback.position >= track.duration - 1.0
+        })
     }
 
     fn finish_daily_chain(&mut self) {
@@ -1052,6 +1192,7 @@ impl App {
     }
 
     fn play_daily(&mut self) {
+        self.cancel_buffering();
         if self.daily.is_empty() {
             self.daily_play_after_load = true;
             self.enqueue(Request::Daily, 0);
@@ -1062,6 +1203,7 @@ impl App {
     }
 
     fn play_liked(&mut self) {
+        self.cancel_buffering();
         if let Some(list) = self.favorites.first().cloned() {
             self.liked_tracks_waiting = true;
             self.enqueue(Request::PlaylistTracks(list), 0);
@@ -1234,6 +1376,12 @@ impl App {
     }
 
     fn action(&mut self, action: Action) {
+        if matches!(
+            action,
+            Action::Toggle | Action::Next | Action::Prev | Action::AdjustSeek(_) | Action::Enter
+        ) {
+            self.cancel_buffering();
+        }
         if action != Action::None {
             self.message = None;
         }
@@ -1373,6 +1521,7 @@ impl App {
     }
 
     fn start_track(&mut self, track: Track, append: bool) {
+        self.cancel_buffering();
         if track.playable {
             self.enqueue(
                 if append {
@@ -1473,21 +1622,34 @@ impl App {
                 _ => self.message = Some("Usage: :tab 1–5".into()),
             },
             "play" => {
+                self.cancel_buffering();
                 if self.tab == 0 && self.playback.track.is_some() {
                     self.enqueue(Request::Resume, 0);
                 } else {
                     self.play_selection(false);
                 }
             }
-            "pause" => self.enqueue(Request::Pause, 0),
-            "next" => self.enqueue(Request::Next, 0),
-            "prev" => self.enqueue(Request::Prev, 0),
+            "pause" => {
+                self.cancel_buffering();
+                self.enqueue(Request::Pause, 0);
+            }
+            "next" => {
+                self.cancel_buffering();
+                self.enqueue(Request::Next, 0);
+            }
+            "prev" => {
+                self.cancel_buffering();
+                self.enqueue(Request::Prev, 0);
+            }
             "vol" => match arg.parse() {
                 Ok(value) => self.volume(value),
                 Err(_) => self.message = Some("Usage: :vol 0–100".into()),
             },
             "seek" => match arg.parse() {
-                Ok(value) => self.seek(value),
+                Ok(value) => {
+                    self.cancel_buffering();
+                    self.seek(value);
+                }
                 Err(_) => self.message = Some("Usage: :seek <seconds>".into()),
             },
             "search" if !arg.is_empty() => self.search(arg.into(), false),
@@ -2098,5 +2260,93 @@ mod tests {
 
         app.close_album_view();
         assert!(app.album_view.is_none());
+    }
+
+    #[test]
+    fn stalled_progress_pauses_for_buffering_and_resumes_after_recovery() {
+        let mut app = App::new(Box::new(Demo::default()), true, Keymap::default()).unwrap();
+        let now = Instant::now();
+        let track = Track {
+            id: "song".into(),
+            title: "Song".into(),
+            duration: 180.0,
+            playable: true,
+            ..Track::default()
+        };
+        app.playback = Playback {
+            track: Some(track.clone()),
+            playing: true,
+            position: 10.0,
+            ..Playback::default()
+        };
+        app.sampled = now;
+        app.progress = Some(ProgressSample {
+            position: 10.0,
+            at: now,
+        });
+        app.jobs.clear();
+        app.update_playback(
+            Playback {
+                track: Some(track.clone()),
+                playing: true,
+                position: 10.0,
+                ..Playback::default()
+            },
+            now + STALL_AFTER,
+        );
+        assert!(matches!(app.buffer, BufferState::Paused { .. }));
+        assert!(
+            app.jobs
+                .iter()
+                .any(|job| matches!(job.request, Request::Pause))
+        );
+
+        app.jobs.clear();
+        assert!(app.check_buffering(now + STALL_AFTER + BUFFER_RETRY));
+        assert!(matches!(app.buffer, BufferState::Probing { .. }));
+        assert!(
+            app.jobs
+                .iter()
+                .any(|job| matches!(job.request, Request::Resume))
+        );
+
+        app.update_playback(
+            Playback {
+                track: Some(track),
+                playing: true,
+                position: 11.0,
+                ..Playback::default()
+            },
+            now + STALL_AFTER + BUFFER_RETRY + Duration::from_secs(2),
+        );
+        app.tick(now + STALL_AFTER + BUFFER_RETRY + Duration::from_secs(2));
+        assert!(matches!(app.buffer, BufferState::Idle));
+        assert_eq!(app.message.as_deref(), Some("Playback resumed"));
+    }
+
+    #[test]
+    fn transient_state_failure_pauses_playing_audio() {
+        let mut app = App::new(Box::new(Demo::default()), true, Keymap::default()).unwrap();
+        app.playback = Playback {
+            track: Some(Track {
+                id: "song".into(),
+                title: "Song".into(),
+                duration: 180.0,
+                playable: true,
+                ..Track::default()
+            }),
+            playing: true,
+            position: 30.0,
+            ..Playback::default()
+        };
+        app.jobs.clear();
+        app.failure(&Request::State, Error::Timeout("state".into()));
+        assert!(matches!(app.buffer, BufferState::Paused { .. }));
+        assert!(
+            app.jobs
+                .iter()
+                .any(|job| matches!(job.request, Request::Pause))
+        );
+        assert!(app.message.is_some());
     }
 }

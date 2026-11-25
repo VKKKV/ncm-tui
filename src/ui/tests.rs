@@ -27,6 +27,7 @@ fn view(playback: &Playback) -> View<'_> {
         notice: None,
         message: None,
         pending: false,
+        buffering: false,
         playlist_title: None,
         playlist_label: "PLAYLIST",
         lists_title: None,
