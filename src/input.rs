@@ -1,8 +1,8 @@
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-const G_TIMEOUT: Duration = Duration::from_millis(350);
+use crate::keymap::{BindingAction, KeySeq, Keymap, KeymapHelp, normalize};
 const MAX_COUNT: i32 = 9_999;
 
 #[derive(Debug, PartialEq)]
@@ -101,10 +101,27 @@ impl Editor {
 pub struct Input {
     mode: Mode,
     count: Option<i32>,
-    g_deadline: Option<Instant>,
+    keymap: Keymap,
+    pending: KeySeq,
+    shorter: Option<BindingAction>,
+    deadline: Option<Instant>,
 }
 
 impl Input {
+    pub fn new(keymap: Keymap) -> Self {
+        Self {
+            keymap,
+            ..Self::default()
+        }
+    }
+
+    pub fn help(&self) -> &KeymapHelp {
+        &self.keymap.help
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
     pub fn mode(&self) -> &'static str {
         match &self.mode {
             Mode::Normal | Mode::Confirm => "NORMAL",
@@ -137,29 +154,30 @@ impl Input {
         }
     }
 
-    /// Poll from the event loop, including when no key arrives, to resolve a lone `g`.
-    pub fn tick(&mut self) -> Action {
-        self.tick_at(Instant::now())
-    }
-
-    pub fn key(&mut self, event: KeyEvent) -> Action {
-        self.key_at(event, Instant::now())
-    }
-
-    fn tick_at(&mut self, now: Instant) -> Action {
-        if self.g_deadline.is_some_and(|deadline| now >= deadline) {
-            self.g_deadline = None;
-            Action::First
+    pub fn tick_at(&mut self, now: Instant) -> Action {
+        if self.deadline.is_some_and(|deadline| now >= deadline) {
+            self.flush()
         } else {
             Action::None
         }
     }
 
-    fn key_at(&mut self, event: KeyEvent, now: Instant) -> Action {
+    pub fn dispatch_at(&mut self, event: KeyEvent, now: Instant) -> Vec<Action> {
         if event.kind == KeyEventKind::Release {
-            return Action::None;
+            return Vec::new();
         }
+        let mut actions = Vec::new();
+        let expired = self.tick_at(now);
+        if expired != Action::None {
+            actions.push(expired);
+        }
+        if actions.last() != Some(&Action::Quit) {
+            self.accept(event, now, &mut actions);
+        }
+        actions
+    }
 
+    fn modal_key(&mut self, event: KeyEvent) -> Action {
         let shifted = event.modifiers == KeyModifiers::SHIFT;
         let plain = shifted || event.modifiers.is_empty();
         match &mut self.mode {
@@ -174,7 +192,7 @@ impl Input {
                         _ => {}
                     }
                 }
-                return Action::None;
+                Action::None
             }
             Mode::Editing(editor) => {
                 if plain {
@@ -193,87 +211,92 @@ impl Input {
                         code => editor.key(code),
                     }
                 }
-                return Action::None;
+                Action::None
             }
-            Mode::Normal => {}
+            Mode::Normal => Action::None,
+        }
+    }
+
+    fn accept(&mut self, event: KeyEvent, now: Instant, actions: &mut Vec<Action>) {
+        if !matches!(self.mode, Mode::Normal) {
+            let action = self.modal_key(event);
+            if action != Action::None {
+                actions.push(action);
+            }
+            return;
         }
 
-        if let Some(deadline) = self.g_deadline.take() {
-            match (plain, event.code) {
-                (true, KeyCode::Char(t @ ('t' | 'T'))) => {
-                    return if now >= deadline {
-                        Action::First
-                    } else if t == 't' && !shifted {
-                        Action::Cycle(1)
-                    } else {
-                        Action::Cycle(-1)
-                    };
-                }
-                (true, KeyCode::Char('g')) if event.kind == KeyEventKind::Repeat => {
-                    self.g_deadline = Some(deadline);
-                    return Action::None;
-                }
-                _ => {}
+        let key = normalize(event.code, event.modifiers);
+        let was_pending = !self.pending.is_empty();
+        if !was_pending && let (KeyCode::Char(digit @ '0'..='9'), KeyModifiers::NONE) = key {
+            let is_binding = self.keymap.lookup(&[key]) != (None, false);
+            if self.count.is_some() || (!('1'..='5').contains(&digit) && !is_binding) {
+                let digit = i32::from(digit as u8 - b'0');
+                self.count = Some((self.count.unwrap_or_default() * 10 + digit).min(MAX_COUNT));
+                return;
             }
         }
 
-        if plain && let KeyCode::Char(digit @ '0'..='9') = event.code {
-            if self.count.is_none() && ('1'..='5').contains(&digit) {
-                return Action::Tab(usize::from(digit as u8 - b'1'));
-            }
-            let digit = i32::from(digit as u8 - b'0');
-            self.count = Some((self.count.unwrap_or(0) * 10 + digit).min(MAX_COUNT));
-            return Action::None;
+        // A repeat of an ambiguous single key (for example held `g`) does not
+        // stand in for a second deliberate press or extend the deadline.
+        if self.pending.as_slice() == [key] && event.kind == KeyEventKind::Repeat {
+            return;
         }
+        self.pending.push(key);
+        let (exact, prefix) = self.keymap.lookup(&self.pending);
+        if let Some(exact) = exact {
+            self.shorter = Some(exact);
+        }
+        if prefix {
+            self.deadline = Some(now + self.keymap.timeout());
+            return;
+        }
+        let action = self.flush();
+        let retry = was_pending && exact.is_none() && action != Action::Quit;
+        if action != Action::None {
+            actions.push(action);
+        }
+        if retry {
+            self.accept(event, now, actions);
+        }
+    }
 
+    fn flush(&mut self) -> Action {
+        self.deadline = None;
+        self.pending.clear();
         let count = self.count.take().unwrap_or(1).max(1);
-        if event.modifiers == KeyModifiers::CONTROL {
-            return match event.code {
-                KeyCode::Char('c') => Action::Quit,
-                KeyCode::Char('u') => Action::HalfPage(-count),
-                KeyCode::Char('d') => Action::HalfPage(count),
-                _ => Action::None,
-            };
-        }
-        if !plain {
+        let Some(binding) = self.shorter.take() else {
             return Action::None;
-        }
-
-        match event.code {
-            KeyCode::Char('q') => Action::Quit,
-            KeyCode::Char('?') => Action::Tab(4),
-            KeyCode::Tab if !shifted => Action::Cycle(1),
-            KeyCode::Tab | KeyCode::BackTab => Action::Cycle(-1),
-            KeyCode::Char('h') => Action::FocusRail,
-            KeyCode::Char('l') => Action::FocusMain,
-            KeyCode::Char('j') | KeyCode::Down => Action::Move(count),
-            KeyCode::Char('k') | KeyCode::Up => Action::Move(-count),
-            KeyCode::Char('g') if event.kind == KeyEventKind::Press => {
-                self.g_deadline = Some(now + G_TIMEOUT);
+        };
+        use BindingAction as B;
+        match binding {
+            B::Quit => Action::Quit,
+            B::Tab(tab) => Action::Tab(tab),
+            B::Cycle(delta) => Action::Cycle(delta),
+            B::FocusRail => Action::FocusRail,
+            B::FocusMain => Action::FocusMain,
+            B::Move(delta) => Action::Move(delta * count),
+            B::First => Action::First,
+            B::Last => Action::Last,
+            B::HalfPage(delta) => Action::HalfPage(delta * count),
+            B::Enter => Action::Enter,
+            B::Search | B::Command => {
+                self.mode = Mode::Editing(Editor::new(binding == B::Search));
                 Action::None
             }
-            KeyCode::Char('G') => Action::Last,
-            KeyCode::Enter => Action::Enter,
-            KeyCode::Char(c @ ('/' | ':')) => {
-                self.mode = Mode::Editing(Editor::new(c == '/'));
-                Action::None
-            }
-            KeyCode::Char(' ') => Action::Toggle,
-            KeyCode::Char(']') => Action::Next,
-            KeyCode::Char('[') => Action::Prev,
-            KeyCode::Char('+') => Action::AdjustVolume(5),
-            KeyCode::Char('-') => Action::AdjustVolume(-5),
-            KeyCode::Right => Action::AdjustSeek(5),
-            KeyCode::Left => Action::AdjustSeek(-5),
-            KeyCode::Char('a') => Action::Add,
-            KeyCode::Char('x') => {
+            B::ConfirmClear => {
                 self.mode = Mode::Confirm;
                 Action::None
             }
-            KeyCode::Char('r') => Action::Refresh,
-            KeyCode::Char('u') => Action::Favorites,
-            KeyCode::Char('d') => Action::Daily,
-            _ => Action::None,
+            B::Toggle => Action::Toggle,
+            B::Next => Action::Next,
+            B::Prev => Action::Prev,
+            B::AdjustVolume(delta) => Action::AdjustVolume(delta),
+            B::AdjustSeek(delta) => Action::AdjustSeek(delta),
+            B::Add => Action::Add,
+            B::Refresh => Action::Refresh,
+            B::Favorites => Action::Favorites,
+            B::Daily => Action::Daily,
         }
     }
 }
@@ -281,6 +304,19 @@ impl Input {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    impl Input {
+        fn key_at(&mut self, event: KeyEvent, now: Instant) -> Action {
+            let mut actions = self.dispatch_at(event, now);
+            assert!(actions.len() <= 1);
+            actions.pop().unwrap_or(Action::None)
+        }
+
+        fn key(&mut self, event: KeyEvent) -> Action {
+            self.key_at(event, Instant::now())
+        }
+    }
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -322,7 +358,7 @@ mod tests {
             input.key(KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT)),
             Action::Cycle(-1)
         );
-        assert_eq!(input.tick(), Action::None);
+        assert_eq!(input.tick_at(Instant::now()), Action::None);
     }
 
     #[test]
@@ -354,8 +390,8 @@ mod tests {
     fn g_times_out_and_tab_sequences_resolve_immediately() {
         let mut input = Input::default();
         let now = Instant::now();
-        let before_deadline = now + G_TIMEOUT - Duration::from_millis(1);
-        let deadline = now + G_TIMEOUT;
+        let before_deadline = now + input.keymap.timeout() - Duration::from_millis(1);
+        let deadline = now + input.keymap.timeout();
 
         assert_eq!(input.key_at(ch('g'), now), Action::None);
         assert_eq!(input.tick_at(before_deadline), Action::None);
@@ -380,8 +416,116 @@ mod tests {
         assert_eq!(input.tick_at(deadline), Action::None);
 
         assert_eq!(input.key_at(ch('g'), now), Action::None);
-        assert_eq!(input.key_at(ch('j'), before_deadline), Action::Move(1));
+        assert_eq!(
+            input.dispatch_at(ch('j'), before_deadline),
+            [Action::First, Action::Move(1)]
+        );
         assert_eq!(input.tick_at(deadline), Action::None);
+    }
+
+    fn with_bindings(bindings: &[(&str, BindingAction)], timeout_ms: u64) -> Input {
+        use crate::{keymap::parse_keys, vim_config::VimConfig};
+        Input::new(Keymap::new(
+            VimConfig {
+                bindings: bindings
+                    .iter()
+                    .map(|(keys, action)| (parse_keys(keys, &[], &[]).unwrap(), *action))
+                    .collect(),
+                timeout_ms,
+                ..VimConfig::default()
+            },
+            None,
+        ))
+    }
+
+    #[test]
+    fn leader_matches_and_uses_timeout_for_shorter_action() {
+        let mut input = with_bindings(
+            &[
+                (" tn", BindingAction::Cycle(1)),
+                (" tp", BindingAction::Cycle(-1)),
+            ],
+            200,
+        );
+        let now = Instant::now();
+        let step = Duration::from_millis(150);
+        for (tail, action) in [('n', Action::Cycle(1)), ('p', Action::Cycle(-1))] {
+            assert_eq!(input.key_at(ch(' '), now), Action::None);
+            assert_eq!(input.key_at(ch('t'), now + step), Action::None);
+            assert_eq!(input.key_at(ch(tail), now + step * 2), action);
+            assert_eq!(input.deadline(), None);
+        }
+        assert_eq!(input.key_at(ch(' '), now), Action::None);
+        assert_eq!(input.tick_at(now + step), Action::None);
+        assert_eq!(
+            input.tick_at(now + Duration::from_millis(200)),
+            Action::Toggle
+        );
+        assert_eq!(input.key_at(ch(' '), now), Action::None);
+        assert_eq!(input.key_at(ch('t'), now + step), Action::None);
+        assert_eq!(
+            input.dispatch_at(ch('j'), now + step * 2),
+            [Action::Toggle, Action::Move(1)]
+        );
+    }
+
+    #[test]
+    fn eight_keys_match_and_prefix_only_timeout_discards() {
+        let mut input = with_bindings(
+            &[
+                ("abcdefgh", BindingAction::Tab(3)),
+                ("wx", BindingAction::Quit),
+            ],
+            200,
+        );
+        let now = Instant::now();
+        for c in "abcdefg".chars() {
+            assert_eq!(input.key_at(ch(c), now), Action::None);
+        }
+        assert_eq!(input.key_at(ch('h'), now), Action::Tab(3));
+        assert_eq!(input.key_at(ch('w'), now), Action::None);
+        assert_eq!(
+            input.tick_at(now + Duration::from_millis(200)),
+            Action::None
+        );
+        assert_eq!(
+            input.key_at(ch('j'), now + Duration::from_millis(201)),
+            Action::Move(1)
+        );
+    }
+
+    #[test]
+    fn explicit_override_count_and_modal_reprocessing() {
+        use BindingAction as B;
+        let mut input = with_bindings(
+            &[
+                ("j", B::Move(-1)),
+                ("z", B::Move(1)),
+                ("zz", B::Last),
+                ("/q", B::Quit),
+                (" tq", B::Quit),
+                ("xq", B::Quit),
+            ],
+            200,
+        );
+        let now = Instant::now();
+        for c in ['0', '3', 'z'] {
+            assert_eq!(input.key_at(ch(c), now), Action::None);
+        }
+        assert_eq!(
+            input.dispatch_at(ch('j'), now),
+            [Action::Move(3), Action::Move(-1)]
+        );
+        assert_eq!(input.key_at(ch('/'), now), Action::None);
+        assert_eq!(input.key_at(ch(' '), now), Action::None);
+        for c in ['t', 'q'] {
+            assert_eq!(input.key_at(ch(c), now), Action::None);
+        }
+        assert_eq!(input.editor(), Some((" tq", 3)));
+        assert_eq!(input.key_at(key(KeyCode::Esc), now), Action::None);
+        assert_eq!(input.key_at(ch('x'), now), Action::None);
+        assert_eq!(input.key_at(ch('y'), now), Action::Clear);
+        assert!(!input.confirming());
     }
 
     #[test]

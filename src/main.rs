@@ -2,13 +2,16 @@ mod app;
 mod backend;
 mod cover;
 mod input;
+mod keymap;
 mod model;
 mod ui;
+mod vim_config;
 
 use std::{
     env,
     ffi::OsString,
     io::{self, Stdout},
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -79,6 +82,8 @@ impl Drop for Screen {
 }
 
 fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, mut app: App) -> io::Result<()> {
+    let size = terminal.size()?;
+    app.resize(size.width, size.height);
     let mut dirty = true;
     let mut draw_at = Instant::now();
     while !app.quit {
@@ -89,18 +94,27 @@ fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, mut app: App) -> io::R
             draw_at = now + Duration::from_millis(250);
             dirty = false;
         }
-        if event::poll(Duration::from_millis(25))? {
+        let wait = app
+            .input_deadline()
+            .map_or(Duration::from_millis(25), |deadline| {
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(25))
+            });
+        if event::poll(wait)? {
             match event::read()? {
                 Event::Key(key) => {
-                    let size = terminal.size()?;
-                    app.key(key, (size.width, size.height));
+                    app.key(key);
                     dirty = true;
                 }
                 Event::Paste(text) => {
                     app.paste(&text);
                     dirty = true;
                 }
-                Event::Resize(..) => dirty = true,
+                Event::Resize(width, height) => {
+                    app.resize(width, height);
+                    dirty = true;
+                }
                 _ => {}
             }
         }
@@ -129,10 +143,19 @@ fn main() -> std::process::ExitCode {
             .unwrap_or_else(|| "ncm-cli".into());
         Box::new(NcmCli::new(binary, !options.no_user_input))
     };
+    let read_path = |name| {
+        env::var_os(name)
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+    };
+    let home = read_path("HOME");
+    let xdg = read_path("XDG_CONFIG_HOME");
+    let config = vim_config::VimConfig::load(home.as_deref(), xdg.as_deref());
+    let keymap = keymap::Keymap::new(config, home.as_deref());
     let result = (|| {
         let _screen = Screen::enter()?;
         let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-        run(&mut terminal, App::new(backend, options.demo)?)
+        run(&mut terminal, App::new(backend, options.demo, keymap)?)
     })();
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,

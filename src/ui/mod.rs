@@ -11,6 +11,7 @@ use ratatui::style::Style;
 use ratatui::widgets::Block;
 
 use crate::cover::Art;
+use crate::keymap::KeymapHelp;
 use crate::model::{BackendStatus, Lyric, Playback};
 
 pub struct View<'a> {
@@ -34,6 +35,8 @@ pub struct View<'a> {
     pub playlist_art: Option<&'a Art>,
     pub confirm_clear: bool,
     pub show_setup: bool,
+    pub vim_keymap: &'a KeymapHelp,
+    pub help_offset: usize,
 }
 
 #[derive(Clone)]
@@ -83,10 +86,14 @@ impl Screen {
             bottom,
         }
     }
+
+    fn help_sections(&self) -> (Rect, Rect, u16) {
+        center_sections(self.center, false, false)
+    }
 }
 
-fn center_sections(area: Rect, width: u16, list: bool) -> (Rect, Rect, u16) {
-    let cover = if width < WIDE && area.width >= 8 {
+fn center_sections(area: Rect, inline_cover: bool, list: bool) -> (Rect, Rect, u16) {
+    let cover = if inline_cover && area.width >= 8 {
         let available = area.height.saturating_sub(if list {
             LIST_HEADER + 3
         } else {
@@ -116,8 +123,28 @@ pub fn page_size(height: u16, width: u16) -> usize {
         return 0;
     }
     let screen = Screen::new(Rect::new(0, 0, width, height));
-    let (_, body, _) = center_sections(screen.center, width, true);
+    let (_, body, _) = center_sections(screen.center, width < WIDE, true);
     usize::from(body.height.saturating_sub(1))
+}
+
+/// Last scroll offset for the Help body at the current terminal size.
+pub(crate) fn help_max_offset(help: &KeymapHelp, height: u16, width: u16) -> usize {
+    let screen = Screen::new(Rect::new(0, 0, width, height));
+    let (_, body, _) = screen.help_sections();
+    if body.is_empty() {
+        return 0;
+    }
+    lists::Help::new(help, body.width).max_offset(body.height)
+}
+
+/// Number of visible text rows on the Help tab.
+pub(crate) fn help_page_size(height: u16, width: u16) -> usize {
+    let screen = Screen::new(Rect::new(0, 0, width, height));
+    let (_, body, _) = screen.help_sections();
+    if body.is_empty() {
+        return 0;
+    }
+    usize::from(body.height)
 }
 
 pub fn draw(frame: &mut Frame, view: &View<'_>) {
@@ -137,12 +164,15 @@ pub fn draw(frame: &mut Frame, view: &View<'_>) {
         lists::setup(frame, screen.center, view);
         return;
     }
-    let (context, content, cover_height) =
-        center_sections(screen.center, area.width, matches!(view.tab, 1..=3));
+    let (context, content, cover_height) = if view.tab == 4 {
+        screen.help_sections()
+    } else {
+        center_sections(screen.center, area.width < WIDE, matches!(view.tab, 1..=3))
+    };
     now::header(frame, context, view, cover_height);
     match view.tab {
         0 => now::body(frame, content, view),
-        4 => lists::help(frame, content),
+        4 => lists::help(frame, content, view),
         _ => lists::draw(frame, content, view),
     }
 }

@@ -12,6 +12,7 @@ use crate::{
     backend::{Backend, Error, Reply, Request},
     cover::{self, Art},
     input::{Action, Input},
+    keymap::Keymap,
     model::{BackendStatus, Lyric, Playback, Playlist, Track},
     ui::{self, Row, View},
 };
@@ -21,6 +22,7 @@ const MAX_PENDING: usize = 32;
 const SEARCH: usize = 1;
 const QUEUE: usize = 2;
 const LISTS: usize = 3;
+const HELP: usize = 4;
 
 struct Work {
     request: Request,
@@ -101,6 +103,8 @@ pub struct App {
     rail_focused: bool,
     selected: [usize; 5],
     input: Input,
+    help_offset: usize,
+    viewport: (u16, u16),
     pub quit: bool,
     status: BackendStatus,
     demo: bool,
@@ -134,7 +138,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(mut backend: Box<dyn Backend>, demo: bool) -> io::Result<Self> {
+    pub fn new(mut backend: Box<dyn Backend>, demo: bool, keymap: Keymap) -> io::Result<Self> {
         let (send, requests) = mpsc::channel::<Work>();
         let (answers, recv) = mpsc::channel();
         thread::Builder::new()
@@ -153,7 +157,9 @@ impl App {
             rail: 0,
             rail_focused: false,
             selected: [0; 5],
-            input: Input::default(),
+            input: Input::new(keymap),
+            help_offset: 0,
+            viewport: (120, 36),
             quit: false,
             status: BackendStatus::Checking,
             demo,
@@ -218,6 +224,8 @@ impl App {
             playlist_art: self.playlist.art.as_deref(),
             confirm_clear: self.input.confirming(),
             show_setup: self.setup,
+            vim_keymap: self.input.help(),
+            help_offset: self.help_offset,
         }
     }
 
@@ -236,9 +244,13 @@ impl App {
 
     pub fn tick(&mut self, now: Instant) -> bool {
         let mut dirty = self.album.tick() | self.playlist.tick();
-        let action = self.input.tick();
-        if action != Action::None {
-            self.action(action, 1);
+        if self
+            .input
+            .deadline()
+            .is_some_and(|deadline| now >= deadline)
+        {
+            let action = self.input.tick_at(now);
+            self.action(action);
             dirty = true;
         }
         match self.recv.try_recv() {
@@ -282,9 +294,21 @@ impl App {
         dirty
     }
 
-    pub fn key(&mut self, key: KeyEvent, (width, height): (u16, u16)) {
-        let action = self.input.key(key);
-        self.action(action, ui::page_size(height, width));
+    pub fn resize(&mut self, width: u16, height: u16) {
+        self.viewport = (width, height);
+        if self.tab == HELP {
+            self.help_offset = self.help_offset.min(self.help_max_offset());
+        }
+    }
+
+    pub fn input_deadline(&self) -> Option<Instant> {
+        self.input.deadline()
+    }
+
+    pub fn key(&mut self, key: KeyEvent) {
+        for action in self.input.dispatch_at(key, Instant::now()) {
+            self.action(action);
+        }
     }
 
     pub fn paste(&mut self, text: &str) {
@@ -631,6 +655,9 @@ impl App {
         self.rail = tab;
         self.rail_focused = false;
         self.setup = false;
+        if tab == HELP && self.help_offset != 0 {
+            self.help_offset = self.help_offset.min(self.help_max_offset());
+        }
         if tab == QUEUE {
             self.enqueue(Request::Queue, 0);
         }
@@ -640,9 +667,19 @@ impl App {
         self.update_art();
     }
 
+    fn help_max_offset(&self) -> usize {
+        let (width, height) = self.viewport;
+        ui::help_max_offset(self.input.help(), height, width)
+    }
+
     fn move_selection(&mut self, offset: i32) {
         if self.rail_focused {
             self.rail = shifted(self.rail, offset, 5);
+        } else if self.tab == HELP {
+            self.help_offset = self
+                .help_offset
+                .saturating_add_signed(offset as isize)
+                .min(self.help_max_offset());
         } else {
             let index = self.tab;
             self.selected[index] = shifted(self.selected[index], offset, self.rows[index].len());
@@ -650,7 +687,7 @@ impl App {
         }
     }
 
-    fn action(&mut self, action: Action, page: usize) {
+    fn action(&mut self, action: Action) {
         if action != Action::None {
             self.message = None;
         }
@@ -671,7 +708,13 @@ impl App {
             Action::First => self.move_selection(i32::MIN),
             Action::Last => self.move_selection(i32::MAX),
             Action::HalfPage(delta) => {
-                self.move_selection(delta.saturating_mul((page / 2).max(1) as i32))
+                let (width, height) = self.viewport;
+                let page = if self.tab == HELP {
+                    ui::help_page_size(height, width)
+                } else {
+                    ui::page_size(height, width)
+                };
+                self.move_selection(delta.saturating_mul((page / 2).max(1) as i32));
             }
             Action::Enter if self.rail_focused => self.switch_tab(self.rail),
             Action::Enter => self.play_selection(false),
@@ -900,8 +943,90 @@ mod tests {
     use crate::backend::demo::Demo;
 
     #[test]
+    fn config_loads_and_drives_tabs_and_help() {
+        use crate::vim_config::VimConfig;
+        use crossterm::event::{KeyCode, KeyModifiers};
+        use std::{
+            fs,
+            path::PathBuf,
+            sync::atomic::{AtomicUsize, Ordering},
+        };
+
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        struct TempHome(PathBuf);
+        impl Drop for TempHome {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "ncm-vim-home-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&dir).unwrap();
+        let home = TempHome(dir);
+        let nvim = home.0.join(".config/nvim");
+        fs::create_dir_all(&nvim).unwrap();
+        fs::write(home.0.join(".vimrc"), "let mapleader = ' '\nset timeoutlen=400\nnnoremap <Leader>tn :tabn<CR>\nnnoremap <Leader>tp :tabp<CR>\nnnoremap <Leader>q :qa<CR>\n").unwrap();
+        fs::write(nvim.join("init.vim"), "nmap <Leader>h :wincmd h<CR>\n").unwrap();
+        fs::write(nvim.join("init.lua"), "vim.opt.timeoutlen = 200\nlocal map = vim.keymap.set\nmap({'n','v'}, '<Leader>q', '<Cmd>q<CR>')\nmap('n', 'j', 'n')\nmap('n', '<C-d>', '<C-d>zz')\n").unwrap();
+        let config = VimConfig::load(Some(&home.0), None);
+        let mut app = App::new(
+            Box::new(Demo::default()),
+            true,
+            Keymap::new(config, Some(&home.0)),
+        )
+        .unwrap();
+        let keys = |app: &mut App, keys: &str| {
+            for ch in keys.chars() {
+                app.key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+            }
+        };
+        keys(&mut app, " tn");
+        assert_eq!(app.tab, SEARCH);
+        keys(&mut app, " tp");
+        assert_eq!(app.tab, 0);
+        keys(&mut app, " h");
+        assert!(app.rail_focused);
+        keys(&mut app, "j");
+        assert_eq!(
+            app.rail, 1,
+            "an unsupported RHS must leave the default intact"
+        );
+        keys(&mut app, "?");
+        let view = app.view(Instant::now());
+        assert_eq!(view.tab, HELP);
+        assert_eq!(view.vim_keymap.timeout_ms, 200);
+        assert_eq!(
+            view.vim_keymap.sources,
+            [
+                "~/.vimrc",
+                "~/.config/nvim/init.vim",
+                "~/.config/nvim/init.lua"
+            ]
+        );
+        assert_eq!(view.vim_keymap.warnings, 0);
+        assert_eq!(view.vim_keymap.ignored, 1);
+        for (action, key) in [
+            ("tab next", "space t n"),
+            ("quit", "space q"),
+            ("half page down", "ctrl-d"),
+        ] {
+            assert!(
+                view.vim_keymap
+                    .bindings
+                    .iter()
+                    .any(|(a, k)| a == action && k == key)
+            );
+        }
+        keys(&mut app, " q");
+        assert!(app.quit);
+    }
+
+    #[test]
     fn progress_advances_only_while_playing_and_stops_at_duration() {
-        let mut app = App::new(Box::new(Demo::default()), true).unwrap();
+        let mut app = App::new(Box::new(Demo::default()), true, Keymap::default()).unwrap();
         let now = Instant::now();
         app.update_playback(
             Playback {
@@ -924,7 +1049,7 @@ mod tests {
 
     #[test]
     fn title_only_state_recovers_metadata_for_the_track_just_played() {
-        let mut app = App::new(Box::new(Demo::default()), true).unwrap();
+        let mut app = App::new(Box::new(Demo::default()), true, Keymap::default()).unwrap();
         let now = Instant::now();
         let played = Track {
             id: "song-id".into(),
@@ -970,7 +1095,7 @@ mod tests {
 
     #[test]
     fn lyrics_follow_track_changes_and_ignore_old_replies() {
-        let mut app = App::new(Box::new(Demo::default()), true).unwrap();
+        let mut app = App::new(Box::new(Demo::default()), true, Keymap::default()).unwrap();
         let now = Instant::now();
         let state = |id: &str| Playback {
             track: Some(Track {

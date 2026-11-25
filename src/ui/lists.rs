@@ -1,11 +1,12 @@
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
-use ratatui::style::Modifier;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
 use super::theme::{BOLD, MUTED, RED, TEXT, clean, time};
 use super::{View, row, take_cols, take_rows};
+use crate::keymap::KeymapHelp;
 use crate::model::{BackendStatus, SETUP_COMMANDS};
 
 pub(super) fn draw(frame: &mut Frame, area: Rect, view: &View<'_>) {
@@ -121,7 +122,7 @@ pub(super) fn setup(frame: &mut Frame, area: Rect, view: &View<'_>) {
 }
 
 const KEYMAP: &[&str] = &[
-    "gt / gT  Tab/Shift+Tab   Cycle",
+    "gt / gT  Tab/Shift+Tab  Cycle",
     "1–5   Jump to tab",
     "h/l   Focus rail/main",
     "j/k   Move · g/G   First/last",
@@ -146,25 +147,123 @@ const COMMANDS: &[&str] = &[
     ":setup  :login",
 ];
 
-pub(super) fn help(frame: &mut Frame, area: Rect) {
-    let columns = area.width;
-    let (keys, setup) = if columns >= 62 {
-        let (keys, rest) = take_cols(area, columns - 33);
-        (keys, take_cols(rest, 1).1)
-    } else {
-        take_rows(area, KEYMAP.len() as u16 + 2)
-    };
-    frame.render_widget(Line::styled("KEYMAP", BOLD), row(keys, 0));
-    for (i, key) in KEYMAP.iter().enumerate() {
-        frame.render_widget(Line::styled(*key, TEXT), row(keys, i as u16 + 1));
+pub(super) fn help(frame: &mut Frame, area: Rect, view: &View<'_>) {
+    if area.is_empty() {
+        return;
     }
-    frame.render_widget(Line::styled("COMMANDS", BOLD), row(setup, 0));
-    for (i, command) in COMMANDS.iter().enumerate() {
-        frame.render_widget(Line::styled(*command, TEXT), row(setup, i as u16 + 1));
+    let help = Help::new(view.vim_keymap, area.width);
+    let offset = view.help_offset.min(help.max_offset(area.height));
+    for (x, width, lines) in help.columns {
+        let column = Rect::new(area.x + x, area.y, width, area.height);
+        for (y, line) in lines
+            .into_iter()
+            .skip(offset)
+            .take(usize::from(area.height))
+            .enumerate()
+        {
+            frame.render_widget(line, row(column, y as u16));
+        }
     }
-    let offset = COMMANDS.len() as u16 + 2;
-    frame.render_widget(Line::styled("SETUP", BOLD), row(setup, offset));
-    render_commands(frame, take_rows(setup, offset + 1).1);
+}
+
+pub(super) struct Help<'a> {
+    columns: Vec<(u16, u16, Vec<Line<'a>>)>,
+}
+
+impl<'a> Help<'a> {
+    pub(super) fn new(keymap: &'a KeymapHelp, width: u16) -> Self {
+        let mut keys = vec![Line::styled("KEYMAP", BOLD)];
+        keys.extend(KEYMAP.iter().map(|&key| Line::styled(key, TEXT)));
+
+        let mut info = vec![Line::styled("COMMANDS", BOLD)];
+        info.extend(COMMANDS.iter().map(|&command| Line::styled(command, TEXT)));
+        info.push(Line::default());
+        info.push(Line::styled("SETUP", BOLD));
+        info.extend(SETUP_COMMANDS.map(|command| Line::styled(command, TEXT)));
+
+        let mut vim = vec![Line::styled("VIM KEYMAP", BOLD)];
+        vim.extend(
+            keymap
+                .sources
+                .iter()
+                .map(|path| Line::styled(clean(path), TEXT)),
+        );
+        vim.push(Line::styled(
+            format!("timeout {} ms", keymap.timeout_ms),
+            MUTED,
+        ));
+        if keymap.sources.is_empty() {
+            vim.push(Line::styled("defaults / no config found", MUTED));
+        } else if keymap.bindings.is_empty() {
+            vim.push(Line::styled("defaults", MUTED));
+        }
+        vim.extend(
+            keymap
+                .bindings
+                .iter()
+                .map(|(action, keys)| Line::styled(format!("{action}  {keys}"), TEXT)),
+        );
+        if keymap.warnings != 0 || keymap.ignored != 0 {
+            vim.push(Line::styled(
+                format!("{} warnings · {} ignored", keymap.warnings, keymap.ignored),
+                MUTED,
+            ));
+        }
+
+        let columns = if width >= 62 {
+            let setup_width = 32;
+            let keys_width = width - setup_width - 1;
+            info.push(Line::default());
+            info.extend(vim);
+            vec![
+                (0, keys_width, wrap_rows(keys, keys_width)),
+                (keys_width + 1, setup_width, wrap_rows(info, setup_width)),
+            ]
+        } else {
+            info.push(Line::default());
+            info.extend(keys);
+            info.push(Line::default());
+            info.extend(vim);
+            vec![(0, width, wrap_rows(info, width))]
+        };
+        Self { columns }
+    }
+
+    pub(super) fn max_offset(&self, height: u16) -> usize {
+        self.columns
+            .iter()
+            .map(|(_, _, lines)| lines.len().saturating_sub(usize::from(height)))
+            .max()
+            .unwrap_or(0)
+    }
+}
+
+// Preserve every displayable part of a path or binding at narrow widths.
+fn wrap_rows(lines: Vec<Line<'_>>, width: u16) -> Vec<Line<'_>> {
+    let mut rows = Vec::new();
+    let width = usize::from(width);
+    for line in lines {
+        if line.width() <= width {
+            rows.push(line);
+            continue;
+        }
+        let mut text = String::new();
+        let mut cells = 0;
+        for grapheme in line.styled_graphemes(Style::default()) {
+            let size = Span::raw(grapheme.symbol).width();
+            if size > width {
+                continue;
+            }
+            if cells + size > width {
+                rows.push(Line::styled(std::mem::take(&mut text), line.style));
+                cells = 0;
+            }
+            text.push_str(grapheme.symbol);
+            cells += size;
+        }
+        rows.push(Line::styled(text, line.style));
+    }
+    rows
 }
 
 fn render_commands(frame: &mut Frame, area: Rect) {

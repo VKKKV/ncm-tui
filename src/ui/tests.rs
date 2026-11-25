@@ -1,12 +1,16 @@
+use std::sync::OnceLock;
+
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
 
-use super::{Row, View, draw, page_size};
+use super::{Row, View, draw, help_max_offset, help_page_size, page_size};
+use crate::keymap::KeymapHelp;
 use crate::model::{BackendStatus, Lyric, Playback, SETUP_COMMANDS, Track};
 
 fn view(playback: &Playback) -> View<'_> {
+    static KEYMAP: OnceLock<KeymapHelp> = OnceLock::new();
     View {
         tab: 0,
         rail_selection: 0,
@@ -28,6 +32,8 @@ fn view(playback: &Playback) -> View<'_> {
         playlist_art: None,
         confirm_clear: false,
         show_setup: false,
+        vim_keymap: KEYMAP.get_or_init(KeymapHelp::default),
+        help_offset: 0,
     }
 }
 
@@ -214,6 +220,116 @@ fn help_and_setup_show_commands_and_confirm_prompts() {
     }
     assert!(setup.contains("ncm-cli is missing"));
     assert!(setup.contains("Clear queue?"));
+}
+
+#[test]
+fn help_with_defaults_shows_no_config_and_keeps_narrow_setup_visible() {
+    let playback = Playback::default();
+    let mut view = view(&playback);
+    view.tab = 4;
+    let wide = snapshot(120, 36, &view);
+    assert_eq!(line(&wide, 20, 53, 32).trim_end(), "VIM KEYMAP");
+    assert_eq!(line(&wide, 21, 53, 32).trim_end(), "timeout 300 ms");
+    assert_eq!(
+        line(&wide, 22, 53, 32).trim_end(),
+        "defaults / no config found"
+    );
+    assert_eq!(help_max_offset(view.vim_keymap, 36, 120), 0);
+
+    let narrow = snapshot(80, 24, &view);
+    let center: Vec<_> = (8..23).map(|y| line(&narrow, y, 23, 56)).collect();
+    assert!(center.iter().any(|row| row.starts_with("gt / gT")));
+    assert!(center.iter().any(|row| row.trim_end() == SETUP_COMMANDS[0]));
+    assert!(line(&narrow, 23, 0, 80).starts_with("NORMAL"));
+}
+
+#[test]
+fn help_with_vim_config_shows_sources_and_bindings_in_wide_layout() {
+    let playback = Playback::default();
+    let keymap = KeymapHelp {
+        sources: vec!["~/.vimrc".into(), "~/.config/nvim/init.lua".into()],
+        timeout_ms: 200,
+        bindings: vec![
+            ("tab next".into(), "space t n".into()),
+            ("tab previous".into(), "space t p".into()),
+            ("quit".into(), "space q".into()),
+        ],
+        warnings: 2,
+        ignored: 11,
+    };
+    let mut view = view(&playback);
+    view.tab = 4;
+    view.vim_keymap = &keymap;
+    let screen = snapshot(120, 36, &view);
+    for (y, expected) in (20..).zip([
+        "VIM KEYMAP",
+        "~/.vimrc",
+        "~/.config/nvim/init.lua",
+        "timeout 200 ms",
+        "tab next  space t n",
+        "tab previous  space t p",
+        "quit  space q",
+        "2 warnings · 11 ignored",
+    ]) {
+        assert_eq!(line(&screen, y, 53, 32).trim_end(), expected);
+    }
+    assert!(line(&screen, 9, 23, 29).starts_with("gt / gT"));
+    assert_eq!(line(&screen, 16, 53, 32).trim_end(), SETUP_COMMANDS[0]);
+    assert!(line(&screen, 35, 0, 120).starts_with("NORMAL"));
+}
+
+#[test]
+fn help_scroll_reaches_every_binding_and_clamps_to_last_page() {
+    let playback = Playback::default();
+    let keymap = KeymapHelp {
+        sources: vec!["~/.config/nvim/a-very-long-directory-name/init.lua".into()],
+        bindings: (0..40)
+            .map(|i| (format!("action {i:02}"), "space a".into()))
+            .collect(),
+        ..KeymapHelp::default()
+    };
+    let mut view = view(&playback);
+    view.tab = 4;
+    view.vim_keymap = &keymap;
+    for (width, height, x, columns) in [(120, 36, 53, 32), (80, 24, 23, 56)] {
+        assert_eq!(help_page_size(height, width), usize::from(height - 9));
+        let last_offset = help_max_offset(&keymap, height, width);
+        assert!(last_offset > 0);
+        view.help_offset = 0;
+        let first = snapshot(width, height, &view);
+        let mut seen = Vec::new();
+        for offset in 0..=last_offset {
+            view.help_offset = offset;
+            let page = snapshot(width, height, &view);
+            let start = if offset == 0 { 8 } else { height - 2 };
+            seen.extend((start..height - 1).map(|y| line(&page, y, x, columns)));
+        }
+        let rows: Vec<_> = seen.iter().map(|row| row.trim_end()).collect();
+        let path = &keymap.sources[0];
+        let pieces: Vec<_> = (0..path.len())
+            .step_by(usize::from(columns))
+            .map(|i| &path[i..(i + usize::from(columns)).min(path.len())])
+            .collect();
+        assert!(rows.windows(pieces.len()).any(|rows| rows == pieces));
+        let expected: Vec<_> = (0..40).map(|i| format!("action {i:02}  space a")).collect();
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.starts_with("action "))
+                .copied()
+                .collect::<Vec<_>>(),
+            expected
+        );
+
+        let last = snapshot(width, height, &view);
+        assert_ne!(first, last);
+        assert_eq!(
+            line(&last, height - 2, x, columns).trim_end(),
+            "action 39  space a"
+        );
+        assert!(line(&last, height - 1, 0, width).starts_with("NORMAL"));
+        view.help_offset = usize::MAX;
+        assert_eq!(last, snapshot(width, height, &view));
+    }
 }
 
 #[test]
