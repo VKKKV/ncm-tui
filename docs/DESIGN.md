@@ -31,8 +31,10 @@ short stub, no card chrome, no rounded boxes.
   - `user favorite`
   - `login --check`
 - Non-playback commands may require `--userInput "<short intent>"`; make this a
-  compatibility switch, default on for search/recommend/user/playlist commands.
-- Output may be direct JSON or wrapped in `{ "ok": true, "data": ... }`. Accept both.
+  compatibility switch, default on for search/recommend/user/playlist queries. On explicit
+  rejection of `--userInput`, retry once without it and remember the rejection.
+- Accept direct JSON and wrappers such as `{ "ok": true, "data": ... }` or
+  `{ "data": { "loggedIn": true } }` for login checks.
 - Parse tolerantly: recursive key lookup for `name`/`title`/`songName`,
   `artists`, `albumName`, `coverImgUrl`/`picUrl`, `duration`,
   `encryptedId`/`id`, `originalId`, `visible`, `plLevel`, `freeTrailFlag`.

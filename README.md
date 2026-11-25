@@ -1,0 +1,100 @@
+# ncm-tui
+
+A Vim-style terminal client for NetEase Cloud Music. The Now, Search, Queue,
+Lists, and Help tabs share a playback header. A truecolor terminal at 120×36
+shows the full tab rail and both covers. Smaller windows reflow the layout.
+
+## Run the demo
+
+```sh
+cargo run -- --demo
+```
+
+The demo uses in-process fixtures and procedural covers. It simulates playback,
+search, queue changes, recommendations, and favorites without playing audio,
+launching `ncm-cli`, or accessing the network.
+
+## Set up real playback
+
+Use Rust with Cargo, a truecolor terminal, Node.js 18+, an API application from
+NetEase Cloud Music Open Platform, and `mpv` for Linux playback. Install and
+configure the official CLI, then complete the QR login in your terminal.
+
+```sh
+npm install -g @music163/ncm-cli
+ncm-cli configure
+ncm-cli login --background
+ncm-cli --output json login --check
+cargo run --release
+```
+
+For Linux, select `mpv` when configuring `ncm-cli`. The TUI checks login status
+and displays setup commands. Perform configuration and login in a separate shell,
+then press `r` to retry the checks.
+
+`--ncm-cli /path/to/ncm-cli` overrides `NCM_CLI_BIN`, which overrides the
+`ncm-cli` executable on `PATH`. If a command explicitly rejects `--userInput`,
+the adapter retries once without it and remembers the rejection for the rest of
+that run. `--no-user-input` disables the flag up front. `cargo build --release`
+creates `target/release/ncm-tui`.
+
+## Keys
+
+| Keys | Action |
+| --- | --- |
+| `gt` / `gT`, `Tab` / `Shift+Tab`, `1`–`5` | Cycle tabs or jump directly |
+| `h` / `l`, `j` / `k`, `Enter` | Focus rail/main, move selection, open or play |
+| `g` / `G`, `Ctrl+u` / `Ctrl+d` | First/last row, half-page up/down |
+| `/`, `:`, `Esc` | Search, command line, cancel |
+| `Space`, `[` / `]`, `+` / `-`, `Left` / `Right` | Pause/resume, previous/next, volume, seek 5 s |
+| `a`, `x`, `y` / `Enter`, `n` / `Esc` | Append song, prompt for clearing queue, confirm or cancel |
+| `d`, `u` | Refresh daily recommendations and favorites in Lists |
+| `r`, `?`, `q` | Refresh, Help, quit |
+
+`g` waits briefly for `t` or `T` before jumping to the first row. To use a row
+count that starts with `1`–`5`, prefix it with `0` (`03j` moves three rows).
+
+In Lists, `/` searches playlists. Elsewhere it searches songs. Press `Enter` on
+an available song or playlist to play it. A dimmed song is unavailable.
+
+Commands include `:q`, `:tab <1–5>`, `:play`, `:pause`, `:next`, `:prev`,
+`:vol <0–100>`, `:seek <seconds>`, `:search <query>`, `:playlist <query>`,
+`:login`, `:setup`, and `:refresh`.
+
+## Backend compatibility and timing
+
+The real adapter uses the official CLI's JSON output. Its command tree can vary
+with the release and installation. If the CLI rejects an optional Lists command,
+Lists reports the missing capability and supported actions remain available.
+`ncm-cli commands` shows the actual command tree. See [NetEase/skills #15][issue].
+
+Some CLI versions expose only titles or display labels in `state` and `queue`.
+After playing a Search result, the TUI retains that track's metadata for the
+matching playback state. A queue row without a song ID stays visible and dimmed.
+Use `[` / `]` to navigate playback or Search to play a specific result. Lyrics
+require a track ID. The TUI keeps the layout visible when an ID is missing.
+
+The UI runs independently of CLI calls and image requests. Idle state polling
+runs every 1.75 s, with an immediate state request after playback actions. The
+UI draws interpolated progress about every 250 ms. It requests lyrics on track
+changes and fetches covers on URL changes, reusing URLs from song results when
+state omits them. While a cover loads, or if a URL is missing or fails, the cover
+panel draws deterministic procedural art with truecolor half-blocks.
+
+The CLI, account authorization, playback, and real cover/audio availability need
+an end-to-end check on a configured host. Local adapter tests use the fixtures and
+an executable CLI double. The demo smoke test uses a real terminal PTY.
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo build --release
+python3 tests/smoke_pty.py target/release/ncm-tui
+```
+
+The smoke script requires Python 3 and `tmux`. See [the design contract][design]
+for the screen layout and command surface.
+
+[design]: docs/DESIGN.md
+[issue]: https://github.com/NetEase/skills/issues/15
