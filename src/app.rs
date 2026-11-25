@@ -1762,9 +1762,17 @@ mod tests {
         let home = TempHome(dir);
         let nvim = home.0.join(".config/nvim");
         fs::create_dir_all(&nvim).unwrap();
-        fs::write(home.0.join(".vimrc"), "let mapleader = ' '\nset timeoutlen=400\nnnoremap <Leader>tn :tabn<CR>\nnnoremap <Leader>tp :tabp<CR>\nnnoremap <Leader>q :qa<CR>\n").unwrap();
-        fs::write(nvim.join("init.vim"), "nmap <Leader>h :wincmd h<CR>\n").unwrap();
-        fs::write(nvim.join("init.lua"), "vim.opt.timeoutlen = 200\nlocal map = vim.keymap.set\nmap({'n','v'}, '<Leader>q', '<Cmd>q<CR>')\nmap('n', 'j', 'n')\nmap('n', '<C-d>', '<C-d>zz')\n").unwrap();
+        fs::write(
+            home.0.join(".vimrc"),
+            "let mapleader = ' '\nset timeoutlen=400\nnnoremap <Leader>bad :tabn<CR>\n",
+        )
+        .unwrap();
+        fs::write(nvim.join("init.vim"), "nmap <Leader>bad :tabp<CR>\n").unwrap();
+        fs::write(
+            nvim.join("init.lua"),
+            "vim.g.mapleader = ' '\nvim.opt.timeoutlen = 200\nlocal map = vim.keymap.set\nmap('n', '<Leader>tn', '<cmd>tabnext<cr>')\nmap('n', '<Leader>tp', '<cmd>tabprevious<cr>')\nmap('n', '<Leader>q', '<cmd>quit<cr>')\nmap('n', '<Leader>h', '<cmd>wincmd h<cr>')\nmap('n', 'j', 'n')\nmap('n', '<C-d>', '<C-d>zz')\n",
+        )
+        .unwrap();
         let config = VimConfig::load(Some(&home.0), None);
         let mut app = App::new(
             Box::new(Demo::default()),
@@ -1792,14 +1800,7 @@ mod tests {
         let view = app.view(Instant::now());
         assert_eq!(view.tab, HELP);
         assert_eq!(view.vim_keymap.timeout_ms, 200);
-        assert_eq!(
-            view.vim_keymap.sources,
-            [
-                "~/.vimrc",
-                "~/.config/nvim/init.vim",
-                "~/.config/nvim/init.lua"
-            ]
-        );
+        assert_eq!(view.vim_keymap.sources, ["~/.config/nvim/init.lua"]);
         assert_eq!(view.vim_keymap.warnings, 0);
         assert_eq!(view.vim_keymap.ignored, 1);
         for (action, key) in [
@@ -2348,5 +2349,33 @@ mod tests {
                 .any(|job| matches!(job.request, Request::Pause))
         );
         assert!(app.message.is_some());
+    }
+
+    #[test]
+    fn music_mode_routes_direction_keys_to_playback_and_esc_returns() {
+        use crossterm::event::{KeyCode, KeyModifiers};
+
+        let mut app = App::new(Box::new(Demo::default()), true, Keymap::default()).unwrap();
+        let key = |app: &mut App, code| {
+            app.key(KeyEvent::new(code, KeyModifiers::NONE));
+        };
+        key(&mut app, KeyCode::Char('i'));
+        assert_eq!(app.view(Instant::now()).mode, "MUSIC");
+        app.jobs.clear();
+        key(&mut app, KeyCode::Char('h'));
+        assert!(
+            app.jobs
+                .iter()
+                .any(|job| matches!(job.request, Request::Prev))
+        );
+        app.jobs.clear();
+        key(&mut app, KeyCode::Char('k'));
+        assert!(
+            app.jobs
+                .iter()
+                .any(|job| matches!(job.request, Request::Volume(volume) if volume > 0))
+        );
+        key(&mut app, KeyCode::Esc);
+        assert_eq!(app.view(Instant::now()).mode, "NORMAL");
     }
 }

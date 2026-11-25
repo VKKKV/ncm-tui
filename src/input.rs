@@ -40,6 +40,7 @@ enum Mode {
     #[default]
     Normal,
     Confirm,
+    Music,
     Editing(Editor),
 }
 
@@ -128,6 +129,7 @@ impl Input {
     pub fn mode(&self) -> &'static str {
         match &self.mode {
             Mode::Normal | Mode::Confirm => "NORMAL",
+            Mode::Music => "MUSIC",
             Mode::Editing(editor) if editor.search => "SEARCH",
             Mode::Editing(_) => "COMMAND",
         }
@@ -216,6 +218,34 @@ impl Input {
                 }
                 Action::None
             }
+            Mode::Music => {
+                if !plain {
+                    return Action::None;
+                }
+                let key = normalize(event.code, event.modifiers);
+                match key {
+                    (KeyCode::Esc, _) => {
+                        self.mode = Mode::Normal;
+                        Action::None
+                    }
+                    (KeyCode::Char(' '), KeyModifiers::NONE) => Action::Toggle,
+                    (KeyCode::Char('h'), KeyModifiers::NONE) | (KeyCode::Left, _) => Action::Prev,
+                    (KeyCode::Char('l'), KeyModifiers::NONE) | (KeyCode::Right, _) => Action::Next,
+                    (KeyCode::Char('j'), KeyModifiers::NONE) | (KeyCode::Down, _) => {
+                        Action::AdjustVolume(-5)
+                    }
+                    (KeyCode::Char('k'), KeyModifiers::NONE) | (KeyCode::Up, _) => {
+                        Action::AdjustVolume(5)
+                    }
+                    (KeyCode::Char('h'), KeyModifiers::SHIFT) => Action::AdjustSeek(-5),
+                    (KeyCode::Char('l'), KeyModifiers::SHIFT) => Action::AdjustSeek(5),
+                    (KeyCode::Char('['), KeyModifiers::NONE) => Action::Prev,
+                    (KeyCode::Char(']'), KeyModifiers::NONE) => Action::Next,
+                    (KeyCode::Char('+'), KeyModifiers::NONE) => Action::AdjustVolume(5),
+                    (KeyCode::Char('-'), KeyModifiers::NONE) => Action::AdjustVolume(-5),
+                    _ => Action::None,
+                }
+            }
             Mode::Normal => Action::None,
         }
     }
@@ -287,6 +317,10 @@ impl Input {
                 self.mode = Mode::Editing(Editor::new(binding == B::Search));
                 Action::None
             }
+            B::Music => {
+                self.mode = Mode::Music;
+                Action::None
+            }
             B::ConfirmClear => {
                 self.mode = Mode::Confirm;
                 Action::None
@@ -353,7 +387,6 @@ mod tests {
             (KeyCode::Char('-'), Action::AdjustVolume(-5)),
             (KeyCode::Right, Action::AdjustSeek(5)),
             (KeyCode::Left, Action::AdjustSeek(-5)),
-            (KeyCode::Char('a'), Action::Add),
             (KeyCode::Char('r'), Action::Refresh),
             (KeyCode::Char('u'), Action::Favorites),
             (KeyCode::Char('d'), Action::Daily),
@@ -368,6 +401,38 @@ mod tests {
             Action::Cycle(-1)
         );
         assert_eq!(input.tick_at(Instant::now()), Action::None);
+    }
+
+    #[test]
+    fn i_and_a_enter_music_control_mode_and_escape_returns() {
+        for opener in ['i', 'a'] {
+            let mut input = Input::default();
+            assert_eq!(input.mode(), "NORMAL");
+            assert_eq!(input.key(ch(opener)), Action::None);
+            assert_eq!(input.mode(), "MUSIC");
+            assert_eq!(input.key(ch('h')), Action::Prev);
+            assert_eq!(input.key(ch('l')), Action::Next);
+            assert_eq!(input.key(ch('j')), Action::AdjustVolume(-5));
+            assert_eq!(input.key(ch('k')), Action::AdjustVolume(5));
+            assert_eq!(input.key(ch(' ')), Action::Toggle);
+            assert_eq!(input.key(key(KeyCode::Left)), Action::Prev);
+            assert_eq!(input.key(key(KeyCode::Right)), Action::Next);
+            assert_eq!(input.key(key(KeyCode::Down)), Action::AdjustVolume(-5));
+            assert_eq!(input.key(key(KeyCode::Up)), Action::AdjustVolume(5));
+            assert_eq!(input.key(ch('H')), Action::AdjustSeek(-5));
+            assert_eq!(input.key(ch('L')), Action::AdjustSeek(5));
+            assert_eq!(input.key(key(KeyCode::Esc)), Action::None);
+            assert_eq!(input.mode(), "NORMAL");
+        }
+    }
+
+    #[test]
+    fn ctrl_a_still_appends_after_music_mode_was_added() {
+        let mut input = Input::default();
+        assert_eq!(
+            input.key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL)),
+            Action::Add
+        );
     }
 
     #[test]

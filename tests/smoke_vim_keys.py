@@ -19,6 +19,8 @@ nnoremap <silent> <Leader>q :q<CR>
 LUA = '''vim.g.mapleader = " "
 vim.opt.timeoutlen = 500
 local map = vim.keymap.set
+map("n", "<leader>tn", "<cmd>tabnext<cr>")
+map("n", "<leader>tp", "<cmd>tabprevious<cr>")
 map("n", "<leader>q", "<cmd>q<cr>")
 map("n", "<C-d>", "<C-d>zz")
 '''
@@ -92,16 +94,20 @@ def smoke(binary, real_home, output):
             size = tmux("display-message", "-p", "-t", "vim:0.0", "#{pane_width}x#{pane_height}")
             assert size.strip() == "120x36", size
             expect("demo ready", lambda screen: "NOW PLAYING" in screen and "playing" in screen and "晴天" in screen)
-            keys("Space", "t", "n")
-            expect("Space t n opens Search", search)
+            if not real_home:
+                keys("Space", "t", "n")
+                expect("Space t n opens Search", search)
+            else:
+                keys("g", "t")
+                expect("gt opens Search with the selected nvim config", search)
             if not real_home:
                 keys("Space", "t", "p")
                 expect("Space t p opens Now", lambda screen: not search(screen) and "光落在旧唱片上" in screen)
                 keys("g", "t")
                 expect("gt still opens Search", search)
                 keys("?")
-                expect("Help shows both sources, timeout and leader bindings", lambda screen: all(
-                    value in screen for value in ("VIM KEYMAP", "~/.vimrc", "~/.config/nvim/init.lua", "timeout 500 ms", "space t n", "space q")
+                expect("Help shows the selected nvim source and bindings", lambda screen: all(
+                    value in screen for value in ("VIM KEYMAP", "~/.config/nvim/init.lua", "timeout 500 ms", "space t n", "space q")
                 ))
                 start = time.monotonic()
                 keys("Space")
@@ -115,8 +121,8 @@ def smoke(binary, real_home, output):
                 print(f"PAUSE observed at {elapsed * 1000:.0f} ms (timeout 500 ms)")
             if real_home:
                 keys("?")
-                expect("actual Help shows source paths, timeout and leader bindings", lambda screen: all(
-                    value in screen for value in ("VIM KEYMAP", "~/.vimrc", "~/.config/nvim/init.lua", "timeout 200 ms", "space t n", "space q")
+                expect("actual Help shows the selected nvim source and bindings", lambda screen: all(
+                    value in screen for value in ("VIM KEYMAP", "~/.config/nvim/init.lua", "timeout 200 ms", "space q")
                 ))
             keys("Space", "q")
             deadline = time.monotonic() + 5

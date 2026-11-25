@@ -15,12 +15,14 @@ Discover these files in order, if present:
 4. `${XDG_CONFIG_HOME:-$HOME/.config}/${NVIM_APPNAME:-nvim}/init.vim`
 5. `${XDG_CONFIG_HOME:-$HOME/.config}/${NVIM_APPNAME:-nvim}/init.lua`
 
-Later files override earlier files for the same key sequence and for `mapleader` /
-`timeoutlen`. The TUI combines `.vimrc` and Neovim entry files so a user who keeps
-tab maps in `.vimrc` and the rest in `init.lua` gets both.
+Selection is exclusive: if a Neovim config exists at the `NVIM_APPNAME` path,
+it is the only source and `.vimrc` is ignored. Within Neovim, `init.lua` wins
+over `init.vim`. Only when no Neovim config exists does the TUI read Vim
+configuration. Later selected source entries override earlier entries for the
+same key sequence and for `mapleader` / `timeoutlen`.
 
-After the static pass, run at most one query per editor when its config file
-exists and its executable is on `PATH`:
+After the static pass, run exactly one query for the selected editor when its
+config file exists and its executable is on `PATH`:
 
 ```text
 vim -es -Nu <vimrc> -i NONE -n -c '<query>' -c 'qa!'
@@ -28,14 +30,13 @@ nvim --headless -c '<query>' -c 'qa!'
 ```
 
 The Vim query uses `maplist()`; the Neovim query uses
-`vim.api.nvim_get_keymap("n")`. Both return normal-mode maps with static RHS
-strings, plus the effective `timeoutlen` and `mapleader`. This follows sourced
-files and plugin `config` functions. It executes the user's editor configuration,
-with the same plugin startup side effects as opening that editor; keep a
-3-second timeout and fall back to the static parser if it fails. Vim runtime
-maps are applied first, then Neovim runtime maps, so Neovim settings and maps win
-when both editors are configured. Set `NCM_TUI_NO_VIM_RUNTIME=1` to skip both
-runtime queries. The TUI itself writes no files and does not pass a shell.
+`vim.api.nvim_get_keymap("n")`. The selected runtime returns normal-mode maps
+with static RHS strings, plus the effective `timeoutlen` and `mapleader`. This
+follows sourced files and plugin `config` functions. It executes the selected
+editor configuration, with the same plugin startup side effects as opening
+that editor; keep a 3-second timeout and fall back to the static parser if it
+fails. Set `NCM_TUI_NO_VIM_RUNTIME=1` to skip the runtime query. The TUI itself
+writes no files and does not pass a shell.
 
 Static parsing does not scan `lua/**` or plugin directories. Missing entry files
 are normal. Help counts unreadable or malformed inputs, unknown key notation, and
@@ -134,8 +135,8 @@ equivalent. Do not invent music-specific mappings from `desc` text.
 
 1. Start from the current defaults (`gt`, `gT`, `1`..`5`, `j`/`k`, `h`/`l`,
    `g`/`G`, `C-u`/`C-d`, `/`, `:`, `Space`, `[`/`]`, `+`/`-`, `q`, `?`, etc.).
-2. Add every recognized static user binding, then Vim runtime bindings, then
-   Neovim runtime bindings.
+2. Add every recognized static user binding, then the selected editor's
+   runtime bindings.
 3. If a user binding has exactly the same LHS as a default:
    - same action: no change;
    - different action: the user binding replaces the default (explicit Vim map

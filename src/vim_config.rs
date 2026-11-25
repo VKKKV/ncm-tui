@@ -44,14 +44,21 @@ impl Default for VimConfig {
 impl VimConfig {
     pub(crate) fn load(home: Option<&Path>, xdg_config_home: Option<&Path>) -> Self {
         let mut parser = Parser::default();
-        for (path, lua) in config_paths(home, xdg_config_home) {
+        if let Some(path) = nvim_config_path(home, xdg_config_home) {
+            let lua = path.extension().is_some_and(|extension| extension == "lua");
             parser.read(path, if lua { Parser::lua } else { Parser::vim });
-        }
-        if runtime_enabled(home, xdg_config_home) {
-            if let Some(runtime) = vim_runtime(home, xdg_config_home) {
+            if runtime_enabled(home, xdg_config_home)
+                && let Some(runtime) = nvim_runtime(home, xdg_config_home)
+            {
                 parser.runtime(runtime);
             }
-            if let Some(runtime) = nvim_runtime(home, xdg_config_home) {
+        } else {
+            for path in vim_config_paths(home, xdg_config_home) {
+                parser.read(path, Parser::vim);
+            }
+            if runtime_enabled(home, xdg_config_home)
+                && let Some(runtime) = vim_runtime(home, xdg_config_home)
+            {
                 parser.runtime(runtime);
             }
         }
@@ -71,13 +78,13 @@ struct Runtime {
     maps: Vec<RuntimeMap>,
 }
 
-fn config_paths(home: Option<&Path>, xdg_config_home: Option<&Path>) -> Vec<(PathBuf, bool)> {
+fn vim_config_paths(home: Option<&Path>, xdg_config_home: Option<&Path>) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     if let Some(home) = home {
-        paths.push((home.join(".vimrc"), false));
-        paths.push((home.join(".vim/vimrc"), false));
+        paths.push(home.join(".vimrc"));
+        paths.push(home.join(".vim/vimrc"));
         if let Some(path) = env::var_os("MYVIMRC").filter(|path| !path.is_empty()) {
-            paths.push((PathBuf::from(path), false));
+            paths.push(PathBuf::from(path));
         }
     }
     if let Some(config_home) = xdg_config_home
@@ -85,16 +92,10 @@ fn config_paths(home: Option<&Path>, xdg_config_home: Option<&Path>) -> Vec<(Pat
         .map(Path::to_path_buf)
         .or_else(|| home.map(|home| home.join(".config")))
     {
-        paths.push((config_home.join("vim/vimrc"), false));
-        let app = env::var_os("NVIM_APPNAME")
-            .filter(|name| !name.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("nvim"));
-        paths.push((config_home.join(&app).join("init.vim"), false));
-        paths.push((config_home.join(app).join("init.lua"), true));
+        paths.push(config_home.join("vim/vimrc"));
     }
     let mut seen = HashSet::new();
-    paths.retain(|(path, _)| seen.insert(path.clone()));
+    paths.retain(|path| seen.insert(path.clone()));
     paths
 }
 
@@ -116,10 +117,9 @@ fn runtime_enabled(home: Option<&Path>, xdg_config_home: Option<&Path>) -> bool 
 }
 
 fn vim_config_path(home: Option<&Path>, xdg_config_home: Option<&Path>) -> Option<PathBuf> {
-    config_paths(home, xdg_config_home)
+    vim_config_paths(home, xdg_config_home)
         .into_iter()
-        .find(|(path, lua)| !lua && path.is_file())
-        .map(|(path, _)| path)
+        .find(|path| path.is_file())
 }
 
 fn nvim_config_path(home: Option<&Path>, xdg_config_home: Option<&Path>) -> Option<PathBuf> {
@@ -1195,10 +1195,11 @@ mod tests {
     }
 
     #[test]
-    fn load_merges_entry_files_and_does_not_follow_includes() {
+    fn load_prefers_nvim_config_and_does_not_follow_includes() {
         let dir = TestDir::new();
-        let vimrc = dir.write(".vimrc", include_str!("../fixtures/vim-entry.vim"));
-        let init_vim = dir.write("xdg/nvim/init.vim", "nnoremap <leader>q :tabn<CR>\n");
+        dir.write(".vimrc", include_str!("../fixtures/vim-entry.vim"));
+        dir.write("xdg/vim/vimrc", "nnoremap <Leader>bad :tabnext<CR>\n");
+        dir.write("xdg/nvim/init.vim", "nnoremap <leader>q :tabn<CR>\n");
         let init_lua = dir.write(
             "xdg/nvim/init.lua",
             include_str!("../fixtures/vim-entry.lua"),
@@ -1209,48 +1210,59 @@ mod tests {
             "vim.keymap.set('n', 'err', 'j')\n",
         );
         let config = VimConfig::load(Some(&dir.0), Some(&dir.0.join("xdg")));
-        assert_eq!(config.sources, [vimrc, init_vim, init_lua]);
-        assert_eq!(config.bindings.len(), 10);
+        assert_eq!(config.sources, [init_lua]);
+        assert_eq!(config.bindings.len(), 7);
         assert!(config.bindings.contains(&binding(" tn", Tab(3))));
-        assert!(config.bindings.contains(&binding(" tp", Cycle(-1))));
-        assert!(config.bindings.contains(&binding(" q", Quit)));
+        assert!(!config.bindings.contains(&binding(" tp", Cycle(-1))));
         assert_eq!(
             (config.timeout_ms, config.warnings, config.ignored),
-            (200, 1, 16)
+            (200, 0, 8)
         );
     }
 
     #[test]
-    fn load_skips_missing_and_warns_for_oversized_and_invalid_files() {
+    fn load_falls_back_to_vim_without_nvim_config() {
         let dir = TestDir::new();
-        let mut at_limit = b"nnoremap a k\n\"".to_vec();
-        at_limit.resize(MAX_FILE_BYTES, b'x');
-        let vimrc = dir.write(".vimrc", &at_limit);
-        at_limit.push(b'x');
-        dir.write(".config/nvim/init.vim", &at_limit);
-        let missing = VimConfig::load(Some(&dir.0), Some(Path::new("")));
-        assert_eq!(missing.warnings, 1);
-        assert_eq!(missing.sources.as_slice(), std::slice::from_ref(&vimrc));
-        assert_eq!(missing.bindings, [binding("a", Move(-1))]);
+        let vimrc = dir.write(
+            ".vimrc",
+            "let mapleader=' '\nnnoremap <Leader>tn :tabn<CR>\n",
+        );
+        let config = VimConfig::load(Some(&dir.0), None);
+        assert_eq!(config.sources, [vimrc]);
+        assert_eq!(config.bindings, [binding(" tn", Cycle(1))]);
+    }
+
+    #[test]
+    fn load_ignores_vim_when_nvim_files_are_oversized_or_invalid() {
+        let dir = TestDir::new();
+        dir.write(".vimrc", "nnoremap a k\n");
+        let mut oversized = b"nnoremap a j\n\"".to_vec();
+        oversized.resize(MAX_FILE_BYTES + 1, b'x');
+        dir.write(".config/nvim/init.vim", &oversized);
+        let oversized = VimConfig::load(Some(&dir.0), Some(Path::new("")));
+        assert_eq!(oversized.warnings, 1);
+        assert!(oversized.sources.is_empty());
+        assert!(oversized.bindings.is_empty());
 
         dir.write(".config/nvim/init.lua", b"\xff");
         let invalid = VimConfig::load(Some(&dir.0), None);
-        assert_eq!(invalid.warnings, 2);
-        assert_eq!(invalid.sources, [vimrc]);
-        assert_eq!(invalid.bindings, missing.bindings);
+        assert_eq!(invalid.warnings, 1);
+        assert!(invalid.sources.is_empty());
+        assert!(invalid.bindings.is_empty());
     }
 
     #[test]
     fn mapping_budget_counts_duplicates_and_continues_parsing_settings() {
         let dir = TestDir::new();
-        dir.write(".vimrc", "nnoremap a j\n".repeat(MAX_MAPPINGS - 1));
-        dir.write(".config/nvim/init.vim", "nnoremap a k\n");
         dir.write(
-            ".config/nvim/init.lua",
-            "vim.keymap.set('n', 'a', 'j')\nvim.keymap.set('n', 'b', 'j')\nvim.o.timeoutlen = 501\n",
+            ".vimrc",
+            format!(
+                "{}nnoremap b j\nset timeoutlen=501\n",
+                "nnoremap a j\n".repeat(MAX_MAPPINGS)
+            ),
         );
         let config = VimConfig::load(Some(&dir.0), None);
-        assert_eq!(config.bindings, [binding("a", Move(-1))]);
+        assert_eq!(config.bindings, [binding("a", Move(1))]);
         assert_eq!((config.timeout_ms, config.warnings), (501, 1));
     }
 }

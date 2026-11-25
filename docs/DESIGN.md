@@ -89,7 +89,7 @@ NORMAL  playing  03/12  1:24/4:27  100%  ? help
 - Top keybar: 1 row, muted uppercase, keycaps with a thin border (use `[j]` style if
   box-drawing keycaps get noisy). Right side shows the backend name only; setup and
   error states replace the name with their status text.
-- Bottom statusline: `NORMAL`/`SEARCH`/`COMMAND` mode, queue position, elapsed/total,
+- Bottom statusline: `NORMAL`/`MUSIC`/`SEARCH`/`COMMAND` mode, queue position, elapsed/total,
   volume, `? help`. Backend health stays in the top bar, not duplicated here. Use red
   only for the active mode and errors.
 
@@ -124,8 +124,11 @@ Tabs: `now`, `search`, `queue`, `lists`, `help`.
   `:prev`, `:vol <n>`, `:search <q>`, `:login`, `:setup`, `:refresh`.
 - `Space`: play/pause. `[` / `]`: previous/next track. `+` / `-`: volume.
 - `Enter`: play selected song / open selected list.
-- `a`: append selected song to the queue. `x`: clear queue with a confirm prompt.
+- `Ctrl+a`: append selected song to the queue. `x`: clear queue with a confirm prompt.
 - `r`: refresh current view. `?`: help tab. `q`: quit.
+- `i`/`a`: enter `MUSIC` control mode. `Esc` returns to normal. In `MUSIC`,
+  arrows and `h`/`j`/`k`/`l` control playback (`h`/`l` previous/next,
+  `j`/`k` volume), `Space` toggles playback, and `H`/`L` seek −/+ 5 s.
 - Search/command modes capture text; `Esc` returns to normal. No insert mode beyond
   these two line editors.
 
@@ -134,7 +137,7 @@ Tabs: `now`, `search`, `queue`, `lists`, `help`.
 - `now`: current track, artist/album, progress, current lyric + next line. If stopped,
   show a quiet “nothing playing” state and the last known queue.
 - `search`: query line, result rows (`title`, `artist`, `album`, duration, playable
-  marker). `Enter` plays; `a` queues; unavailable rows are dim and not playable.
+  marker). `Enter` plays; `Ctrl+a` queues; unavailable rows are dim and not playable.
 - `queue`: queue rows with current marker; `x` clears after a confirm.
 - `lists`: daily recommendation tracks, the liked playlist, saved playlists, saved
   albums, and search playlists. `u` refreshes favorites, `d` refreshes daily. Selecting

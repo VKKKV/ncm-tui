@@ -28,6 +28,20 @@ ncm-cli --output json login --check
 cargo run --release
 ```
 
+`configure` is the interactive wizard; it is not a separate requirement from
+having an API key. For non-interactive setup, use the equivalent commands:
+
+```sh
+ncm-cli config set appId <AppID>
+ncm-cli config set privateKey <PrivateKey>
+ncm-cli config set player mpv
+ncm-cli login --background
+```
+
+The AppID and PrivateKey still come from the NetEase Cloud Music Open Platform;
+there is no documented way to use the official CLI without them. If a user already
+configured `ncm-cli`, skip `configure` and just verify `login --check`.
+
 For Linux, select `mpv` when configuring `ncm-cli`. The TUI checks login status
 and displays setup commands. Perform configuration and login in a separate shell,
 then press `r` to retry the checks.
@@ -47,13 +61,21 @@ creates `target/release/ncm-tui`.
 | `g` / `G`, `Ctrl+u` / `Ctrl+d`                  | First/last row, half-page up/down                                     |
 | `/`, `:`, `Esc`                                 | Search, command line, cancel                                          |
 | `Space`, `[` / `]`, `+` / `-`, `Left` / `Right` | Pause/resume, previous/next, volume, seek 5 s                         |
-| `a`, `x`, `y` / `Enter`, `n` / `Esc`            | Append song, prompt for clearing queue, confirm or cancel             |
+| `i` / `a`                                        | Enter MUSIC control mode                                           |
+| `h`/`l`, `j`/`k`, arrows (MUSIC)                 | Previous/next, volume down/up; `H`/`L` seek −/+; `Esc` exits         |
+| `Ctrl+a`, `x`, `y` / `Enter`, `n` / `Esc`        | Append song, prompt for clearing queue, confirm or cancel             |
 | `d`, `u`                                        | Refresh daily recommendations and favorites in Lists                  |
 | `A`, `f`, `Esc`                                 | Open current track's album, favorite the open album, leave album view |
 | `r`, `?`, `q`                                   | Refresh, Help, quit                                                   |
 
 `g` waits for `t` or `T` for one sequence timeout before jumping to the first row. To use a row
 count that starts with `1`–`5`, prefix it with `0` (`03j` moves three rows).
+
+`MUSIC` is the control mode, entered with `i` or `a` and left with `Esc`. While
+it is active, `h`/`Left` and `l`/`Right` move to the previous/next track,
+`j`/`Down` and `k`/`Up` change volume, `Space` toggles playback, and `H`/`L`
+seek by −/+ 5 seconds. Normal-mode append moved to `Ctrl+a`. Search and command
+editing remain on `/` and `:`.
 
 In Lists, `/` searches playlists. Elsewhere it searches songs. Press `Enter` on
 an available song or playlist to play it. A dimmed song is unavailable.
@@ -121,19 +143,22 @@ one fixed path:
 4. `${XDG_CONFIG_HOME:-$HOME/.config}/${NVIM_APPNAME:-nvim}/init.vim`
 5. `${XDG_CONFIG_HOME:-$HOME/.config}/${NVIM_APPNAME:-nvim}/init.lua`
 
-When Vim or Neovim config files exist and the corresponding editor is on
-`PATH`, the TUI runs one headless query per editor after startup. It reads the
+When the selected editor's config exists and its executable is on `PATH`, the
+TUI runs one headless query for that editor after startup. It reads the
 actual normal-mode maps and the effective `timeoutlen`/`mapleader`, so maps
-created by sourced files or plugin `config` functions are included. Each query
-has a 3-second timeout; if an editor is unavailable, the static parser is the
+created by sourced files or plugin `config` functions are included. The query
+has a 3-second timeout; if the editor is unavailable, the static parser is the
 fallback. This runs the user's editor configuration, so plugin startup side
 effects are the same as starting that editor normally. Set
-`NCM_TUI_NO_VIM_RUNTIME=1` to force the static read-only parser.
+`NCM_TUI_NO_VIM_RUNTIME=1` to force the static read-only parser. The selected
+editor's runtime query is the only runtime query; there is no Vim/Neovim
+merge when Neovim config is present.
 
-The static parser reads the discovered entry files, then Vim runtime maps and
-Neovim runtime maps are merged last. Neovim settings win when both are present.
-Later supported bindings replace earlier bindings with the same normalized
-keys. `mapleader`, `maplocalleader`, and `timeoutlen` from runtime are
+If a Neovim config exists, it is the only config source: `.vimrc` and the Vim
+runtime are ignored, and `init.lua` wins over `init.vim`. Without a Neovim
+config, the TUI uses `.vimrc`/Vim config and the Vim runtime. Later supported
+bindings replace earlier bindings with the same normalized keys.
+`mapleader`, `maplocalleader`, and `timeoutlen` from the selected runtime are
 authoritative. Static maps can inherit movement, half-page scrolling, tabs,
 left/right focus, search, the command line, quit, and Help. For example, a Vim
 `<Leader>tn` map to `:tabn<CR>` cycles tabs, and `<C-d>zz` keeps half-page
@@ -146,8 +171,8 @@ The default sequence timeout is 300 ms. A configured `timeoutlen` is clamped
 to 50–1000 ms. With a Space leader, pressing Space alone toggles playback
 after the timeout if it starts a longer binding. Without a longer match, the
 toggle is immediate. Browse the loaded paths, effective timeout, and imported
-bindings in Help with `j` and `k`. `vim runtime` and `nvim runtime` appear as
-sources when the corresponding headless query succeeded. Restart the TUI to
+bindings in Help with `j` and `k`. `vim runtime` or `nvim runtime` appears as
+the source when the corresponding headless query succeeded. Restart the TUI to
 reload the files or runtime maps.
 
 ## Backend compatibility and timing
