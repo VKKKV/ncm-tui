@@ -1,0 +1,101 @@
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Paragraph, Wrap};
+
+use super::theme::{BOLD, MUTED, RED, RULE, TEXT, clean, rule, time};
+use super::{View, cover, lists, row, take_rows};
+use crate::model::BackendStatus;
+
+pub(super) fn header(frame: &mut Frame, area: Rect, view: &View<'_>, cover_height: u16) {
+    frame.render_widget(Line::styled("NOW PLAYING", MUTED), row(area, 0));
+    let track = view.playback.track.as_ref();
+    let title = track.map_or("Nothing playing", |t| t.title.as_str());
+    frame.render_widget(Line::styled(clean(title), BOLD), row(area, 1));
+    if let Some(track) = track {
+        let mut detail = vec![Span::styled(clean(&track.artist), MUTED)];
+        if !track.album.is_empty() {
+            if !track.artist.is_empty() {
+                detail.push(Span::styled(" · ", MUTED));
+            }
+            detail.push(Span::styled(clean(&track.album), MUTED));
+        }
+        frame.render_widget(Line::from(detail), row(area, 2));
+    }
+    let (_, remaining) = take_rows(area, 3);
+    let (picture, remaining) = take_rows(remaining, cover_height);
+    if cover_height > 0 {
+        cover::picture(frame, picture, view.album_art, title);
+    }
+    frame.render_widget(rule(area.width), row(remaining, 0));
+    if let Some(track) = track {
+        progress(frame, row(remaining, 1), view.elapsed, track.duration);
+    }
+    let (_, feedback) = take_rows(remaining, 2);
+    let feedback = match view.status {
+        BackendStatus::Error(reason) | BackendStatus::Setup(reason) => {
+            let (error, rest) = take_rows(feedback, 1);
+            frame.render_widget(Line::styled(clean(reason), RED), error);
+            rest
+        }
+        _ => feedback,
+    };
+    if let Some(notice) = view.notice {
+        frame.render_widget(
+            Paragraph::new(Line::styled(clean(notice), RED)).wrap(Wrap { trim: true }),
+            feedback,
+        );
+    } else if let Some(message) = view.message {
+        frame.render_widget(Line::styled(clean(message), MUTED), feedback);
+    }
+}
+
+fn progress(frame: &mut Frame, area: Rect, elapsed: f64, duration: f64) {
+    let elapsed_label = time(elapsed);
+    let width = usize::from(area.width);
+    let bar = width.saturating_sub(elapsed_label.len() + 2).min(40);
+    let fraction = if elapsed.is_finite() && duration.is_finite() && duration > 0.0 {
+        (elapsed / duration).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let filled = (bar as f64 * fraction).floor() as usize;
+    let tip = if filled > 0 && filled < bar {
+        "╸"
+    } else {
+        ""
+    };
+    let remainder = bar - filled - usize::from(!tip.is_empty());
+    let line = Line::from(vec![
+        Span::styled("━".repeat(filled), TEXT),
+        Span::styled(tip, TEXT),
+        Span::styled("─".repeat(remainder), RULE),
+        Span::styled(if bar > 0 { "  " } else { "" }, MUTED),
+        Span::styled(elapsed_label, MUTED),
+    ]);
+    frame.render_widget(line, area);
+}
+
+pub(super) fn body(frame: &mut Frame, content: Rect, view: &View<'_>) {
+    if view.playback.track.is_none() {
+        frame.render_widget(Line::styled("LAST KNOWN QUEUE", MUTED), row(content, 0));
+        let (_, queue) = take_rows(content, 1);
+        lists::rows(frame, queue, view, "Queue is empty");
+        return;
+    }
+    if view.lyrics.is_empty() {
+        frame.render_widget(Line::styled("No lyrics available", MUTED), row(content, 0));
+        return;
+    }
+    let next = view
+        .lyrics
+        .partition_point(|lyric| lyric.at <= view.elapsed);
+    let first = next.saturating_sub(1);
+    for (offset, lyric) in view.lyrics.iter().skip(first).take(2).enumerate() {
+        let style = if offset == 0 && next > 0 { BOLD } else { MUTED };
+        frame.render_widget(
+            Line::styled(clean(&lyric.text), style),
+            row(content, offset as u16),
+        );
+    }
+}

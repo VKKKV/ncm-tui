@@ -1,0 +1,19 @@
+{
+  "code": 200,
+  "data": {
+    "result": {
+      "songs": [
+        {
+          "song": {"songName": "晴天", "encryptedId": "song-a", "originalId": 123456789012345678901, "duration": 269947},
+          "artists": [{"name": "周杰伦"}, {"name": "客座歌手"}],
+          "album": {"name": "叶惠美", "picUrl": "https://example.test/album.jpg"},
+          "privilege": {"visible": true, "plLevel": "standard"}
+        },
+        {"name": "隐藏歌曲", "id": 79, "visible": false, "freeTrailFlag": true},
+        {"title": "试听歌曲", "id": "trial-id", "originalId": "80", "plLevel": "none", "freeTrailFlag": true},
+        {"name": "无音源", "id": "missing-audio", "privilege": {"plLevel": "none"}},
+        {"name": "无版权", "id": "no-permission", "playFlag": false}
+      ]
+    }
+  }
+}
