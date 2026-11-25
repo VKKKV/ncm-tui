@@ -18,8 +18,9 @@ rule: the TUI combines them so a user who keeps tab maps in `.vimrc` and the res
 `init.lua` gets both. Document this.
 
 Do not scan `lua/**` or plugin directories. Entry files only. Do not follow
-`source`/`require`/`runtime` for the MVP. A missing, unreadable, or malformed file
-is not fatal: keep defaults and show a warning count in Help.
+`source`/`require`/`runtime` for the MVP. Missing entry files are normal. Help counts unreadable or malformed inputs,
+unknown key notation, and limit violations as warnings. Unsupported mappings
+are counted separately as ignored.
 
 Cap each file at 2 MiB and the total number of parsed mappings at 500.
 
@@ -149,7 +150,7 @@ remain. `Space` alone remains play/pause after the 200 ms ambiguity timeout.
 ## Input state machine
 
 Replace the ad-hoc `g` deadline with a general sequence matcher. It must coexist
-with counts and the three input modes.
+with counts and the four input modes.
 
 - Normal mode: a key starts/extends a pending sequence. If the sequence is an exact
   binding and not a prefix of a longer binding, execute immediately. If it is a
@@ -173,7 +174,7 @@ Add a read-only `VIM KEYMAP` block to the Help tab (no controls, no editing):
 - `timeout N ms`;
 - only the user-derived bindings, formatted as e.g. `tab next  space t n`;
 - `defaults` / `no config found` when nothing was parsed;
-- warning count if files were malformed.
+- warning and ignored counts when either is nonzero.
 
 Do not add a Settings tab, a config file, or keymap editing. Restarting the TUI
 is the way to reload Vim config.

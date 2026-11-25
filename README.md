@@ -38,7 +38,7 @@ the adapter retries once without it and remembers the rejection for the rest of
 that run. `--no-user-input` disables the flag up front. `cargo build --release`
 creates `target/release/ncm-tui`.
 
-## Keys
+## Default keys
 
 | Keys | Action |
 | --- | --- |
@@ -51,7 +51,7 @@ creates `target/release/ncm-tui`.
 | `d`, `u` | Refresh daily recommendations and favorites in Lists |
 | `r`, `?`, `q` | Refresh, Help, quit |
 
-`g` waits briefly for `t` or `T` before jumping to the first row. To use a row
+`g` waits for `t` or `T` for one sequence timeout before jumping to the first row. To use a row
 count that starts with `1`–`5`, prefix it with `0` (`03j` moves three rows).
 
 In Lists, `/` searches playlists. Elsewhere it searches songs. Press `Enter` on
@@ -60,6 +60,34 @@ an available song or playlist to play it. A dimmed song is unavailable.
 Commands include `:q`, `:tab <1–5>`, `:play`, `:pause`, `:next`, `:prev`,
 `:vol <0–100>`, `:seek <seconds>`, `:search <query>`, `:playlist <query>`,
 `:login`, `:setup`, and `:refresh`.
+
+## Vim keymap bridge
+
+At startup the TUI reads these entry files in order:
+
+1. `$HOME/.vimrc`
+2. `${XDG_CONFIG_HOME:-$HOME/.config}/nvim/init.vim`
+3. `${XDG_CONFIG_HOME:-$HOME/.config}/nvim/init.lua`
+
+The bridge combines both Neovim entry files with `.vimrc`. Later recognized
+bindings replace earlier bindings with the same normalized keys. `mapleader`
+and `maplocalleader` apply as they are read, and the last `timeoutlen` value
+sets the wait for all sequences.
+
+Static normal-mode maps can inherit movement, half-page scrolling, tabs,
+left/right focus, search, the command line, quit, and Help. For example, a Vim
+`<Leader>tn` map to `:tabn<CR>` cycles tabs, and `<C-d>zz` keeps half-page
+down. Function or expression mappings, buffer-local mappings, includes, and
+RHS commands without a TUI equivalent are skipped. The default bindings stay
+available unless a supported user map replaces them. Help reports ignored mappings
+separately from parse warnings. The bridge reads strings
+and settings from the entry files as data. See [the supported syntax and actions][vim].
+
+The default sequence timeout is 300 ms. A configured `timeoutlen` is clamped
+to 50–1000 ms. With a Space leader, pressing Space alone toggles playback
+after the timeout if it starts a longer binding. Without a longer match, the
+toggle is immediate. Browse the loaded paths, effective timeout, and imported
+bindings in Help with `j` and `k`. Restart the TUI to reload the files.
 
 ## Backend compatibility and timing
 
@@ -91,10 +119,12 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 cargo build --release
 python3 tests/smoke_pty.py target/release/ncm-tui
+python3 tests/smoke_vim_keys.py target/release/ncm-tui
 ```
 
 The smoke script requires Python 3 and `tmux`. See [the design contract][design]
 for the screen layout and command surface.
 
 [design]: docs/DESIGN.md
+[vim]: docs/VIM-KEYMAP.md
 [issue]: https://github.com/NetEase/skills/issues/15
