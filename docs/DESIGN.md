@@ -134,9 +134,13 @@ Tabs: `now`, `search`, `queue`, `lists`, `help`.
 
 ## Async and failure behavior
 
-- `state` poll every 500 ms in a background task. Do not block the render loop.
-- Search/queue/lyric/cover fetch run as background jobs; show a subtle `…` in the
-  statusline, never freeze input.
+- Poll `state` every 1.75 s in a background task and refresh immediately after playback
+  actions. Interpolate the playback position in the UI every 250 ms.
+- Search, queue, lyrics, and cover requests run in the background. Show a subtle `…` in
+  the statusline. Fetch lyrics on track changes and reuse cover art by URL. When state
+  omits the cover URL, use song results or the procedural fallback.
+- Detect missing optional Lists commands at runtime. Explain the unavailable action in
+  Lists and keep the core tabs available.
 - Every backend call has a timeout (state 4 s, others 15 s) and a typed error surface.
 - A failed cover fetch falls back to procedural art; a failed search shows the error in
   the list, not a modal.
