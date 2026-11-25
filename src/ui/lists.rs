@@ -11,9 +11,15 @@ use crate::model::{BackendStatus, SETUP_COMMANDS};
 
 pub(super) fn draw(frame: &mut Frame, area: Rect, view: &View<'_>) {
     let (header, items) = take_rows(area, 1);
+    let album_view = view.lists_title;
     let (label, hint, empty) = match view.tab {
         1 => ("SEARCH", "[/] search songs", "No results"),
         2 => ("QUEUE", "[x] clear", "Queue is empty"),
+        3 if album_view.is_some() => (
+            "ALBUM",
+            view.lists_hint.unwrap_or("f favorite · Esc back"),
+            "No album tracks",
+        ),
         3 => (
             "LISTS",
             "[d] daily  [u] favorites  Enter play",
@@ -22,7 +28,11 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, view: &View<'_>) {
         _ => ("", "", "No results"),
     };
     let mut spans = vec![Span::styled(label, BOLD), Span::raw("  ")];
-    if matches!(view.tab, 1 | 3) && !view.query.is_empty() {
+    if album_view.is_some() {
+        spans.push(Span::styled(clean(album_view.unwrap_or_default()), TEXT));
+        spans.push(Span::styled("  ", MUTED));
+        spans.push(Span::styled(hint, MUTED));
+    } else if matches!(view.tab, 1 | 3) && !view.query.is_empty() {
         spans.push(Span::styled("/ ", MUTED));
         spans.push(Span::styled(clean(view.query), TEXT));
     } else {
@@ -140,6 +150,8 @@ const KEYMAP: &[&str] = &[
     "+/-   Adjust volume",
     "a   Append · x   Clear queue",
     "d/u   Refresh daily/favorites",
+    "A   Open current album",
+    "f   Favorite album · Esc back",
     "r   Refresh · ? Help · q Quit",
 ];
 
@@ -149,7 +161,7 @@ const COMMANDS: &[&str] = &[
     ":seek <seconds>  :vol <n>",
     ":search <q>  :playlist <query>",
     ":daily  :liked  :library",
-    ":setup  :login",
+    ":album  :setup  :login",
 ];
 
 pub(super) fn help(frame: &mut Frame, area: Rect, view: &View<'_>) {

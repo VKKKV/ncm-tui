@@ -76,6 +76,12 @@ struct ShuffleSession {
     grace: Option<Instant>,
 }
 
+struct AlbumView {
+    album: Album,
+    tracks: Vec<Track>,
+    loading: bool,
+}
+
 type BackendReply = (Work, Result<Reply, Error>);
 
 struct ArtSlot {
@@ -165,6 +171,7 @@ pub struct App {
     favorites: Vec<Playlist>,
     saved_playlists: Vec<Playlist>,
     saved_albums: Vec<Album>,
+    album_view: Option<AlbumView>,
     playlists: Vec<Playlist>,
     lists_opened: bool,
     daily_gate: DailyGate,
@@ -235,6 +242,7 @@ impl App {
             favorites: Vec::new(),
             saved_playlists: Vec::new(),
             saved_albums: Vec::new(),
+            album_view: None,
             playlists: Vec::new(),
             lists_opened: false,
             daily_gate: DailyGate::from_env(),
@@ -298,6 +306,11 @@ impl App {
                 || self.playlist.busy,
             playlist_title: self.cover_item().map(CoverItem::title),
             playlist_label: self.cover_item().map_or("PLAYLIST", CoverItem::label),
+            lists_title: self
+                .album_view
+                .as_ref()
+                .map(|view| view.album.title.as_str()),
+            lists_hint: self.album_view.as_ref().map(|_| "f favorite · Esc back"),
             album_art: self.album.art.as_deref(),
             playlist_art: self.playlist.art.as_deref(),
             confirm_clear: self.input.confirming(),
@@ -405,7 +418,9 @@ impl App {
             | Request::Favorites
             | Request::SavedPlaylists
             | Request::SavedAlbums
-            | Request::PlaylistTracks(_) => {
+            | Request::PlaylistTracks(_)
+            | Request::AlbumTracks(_)
+            | Request::FavoriteAlbum(_) => {
                 let kind = std::mem::discriminant(&request);
                 self.jobs
                     .retain(|job| std::mem::discriminant(&job.request) != kind);
@@ -424,6 +439,7 @@ impl App {
                     | Request::SavedPlaylists
                     | Request::SavedAlbums
                     | Request::PlaylistTracks(_)
+                    | Request::AlbumTracks(_)
                     | Request::SearchPlaylist(_)
             )
         };
@@ -491,6 +507,44 @@ impl App {
                 if std::mem::take(&mut self.liked_tracks_waiting) {
                     self.begin_shuffle(tracks, now);
                 }
+            }
+            (AlbumTracks(requested), Ok(Reply::Tracks(tracks))) => {
+                let current = self.album_view.as_ref().is_some_and(|view| {
+                    (!requested.id.is_empty() && view.album.id == requested.id)
+                        || (!requested.title.is_empty() && view.album.title == requested.title)
+                });
+                if current {
+                    if let Some(view) = self.album_view.as_mut() {
+                        if view.album.id.is_empty()
+                            && let Some(id) = tracks
+                                .iter()
+                                .find(|track| !track.album_id.is_empty())
+                                .map(|track| track.album_id.clone())
+                        {
+                            view.album.id = id;
+                        }
+                        view.tracks = tracks;
+                        view.loading = false;
+                    }
+                    self.message = None;
+                    self.update_rows();
+                    self.update_art();
+                }
+            }
+            (FavoriteAlbum(mut album), Ok(Reply::Ack)) => {
+                if album.id.is_empty()
+                    && let Some(view) = self.album_view.as_mut()
+                {
+                    album.id.clone_from(&view.album.id);
+                    if album.title.is_empty() {
+                        album.title.clone_from(&view.album.title);
+                    }
+                }
+                if !self.saved_albums.iter().any(|saved| saved.id == album.id) {
+                    self.saved_albums.push(album);
+                }
+                self.message = Some("Album added to saved albums".into());
+                self.update_rows();
             }
             (Daily, Ok(Reply::Tracks(tracks))) => {
                 self.remember_tracks(&tracks);
@@ -647,6 +701,7 @@ impl App {
             self.favorites.clear();
             self.saved_playlists.clear();
             self.saved_albums.clear();
+            self.album_view = None;
             self.playlists.clear();
             self.known_songs.clear();
             self.last_played = None;
@@ -692,6 +747,15 @@ impl App {
             Request::PlaylistTracks(_) => {
                 self.liked_tracks_waiting = false;
                 self.message = Some(format!("Liked playlist: {text}"));
+            }
+            Request::AlbumTracks(_) => {
+                if let Some(view) = self.album_view.as_mut() {
+                    view.loading = false;
+                }
+                self.message = Some(format!("Album: {text}"));
+            }
+            Request::FavoriteAlbum(_) => {
+                self.message = Some(format!("Favorite album: {text}"));
             }
             Request::Lyrics(_) => self.message = Some(format!("Lyrics: {text}")),
             _ => self.message = Some(text),
@@ -877,6 +941,9 @@ impl App {
     }
 
     fn cover_item(&self) -> Option<CoverItem<'_>> {
+        if let Some(view) = self.album_view.as_ref() {
+            return Some(CoverItem::Album(&view.album));
+        }
         (self.tab == LISTS)
             .then(|| self.list_entry(self.selected[LISTS]))
             .flatten()
@@ -934,29 +1001,36 @@ impl App {
                 .collect();
         let (now, other) = self.rows.split_at_mut(1);
         now[0].clone_from(&other[QUEUE - 1]);
-        let mut list_rows = Vec::with_capacity(self.list_len());
-        for index in 0..self.list_len() {
-            let row = match self.list_entry(index) {
-                Some(ListEntry::Daily(index)) => self.daily.get(index).map(song_row),
-                Some(ListEntry::Favorite(index)) => self
-                    .favorites
-                    .get(index)
-                    .map(|list| playlist_row(list, "Liked playlist · random")),
-                Some(ListEntry::SavedPlaylist(index)) => self
-                    .saved_playlists
-                    .get(index)
-                    .map(|list| playlist_row(list, "Saved playlist · sequential")),
-                Some(ListEntry::SavedAlbum(index)) => self.saved_albums.get(index).map(album_row),
-                Some(ListEntry::SearchPlaylist(index)) => self
-                    .playlists
-                    .get(index)
-                    .map(|list| playlist_row(list, "Playlist · sequential")),
-                None => None,
-            };
-            if let Some(row) = row {
-                list_rows.push(row);
+        let list_rows = if let Some(view) = self.album_view.as_ref() {
+            view.tracks.iter().map(song_row).collect()
+        } else {
+            let mut rows = Vec::with_capacity(self.list_len());
+            for index in 0..self.list_len() {
+                let row = match self.list_entry(index) {
+                    Some(ListEntry::Daily(index)) => self.daily.get(index).map(song_row),
+                    Some(ListEntry::Favorite(index)) => self
+                        .favorites
+                        .get(index)
+                        .map(|list| playlist_row(list, "Liked playlist · random")),
+                    Some(ListEntry::SavedPlaylist(index)) => self
+                        .saved_playlists
+                        .get(index)
+                        .map(|list| playlist_row(list, "Saved playlist · sequential")),
+                    Some(ListEntry::SavedAlbum(index)) => {
+                        self.saved_albums.get(index).map(album_row)
+                    }
+                    Some(ListEntry::SearchPlaylist(index)) => self
+                        .playlists
+                        .get(index)
+                        .map(|list| playlist_row(list, "Playlist · sequential")),
+                    None => None,
+                };
+                if let Some(row) = row {
+                    rows.push(row);
+                }
             }
-        }
+            rows
+        };
         self.rows[LISTS] = list_rows;
         for (selection, rows) in self.selected.iter_mut().zip(&self.rows) {
             *selection = (*selection).min(rows.len().saturating_sub(1));
@@ -995,6 +1069,53 @@ impl App {
             self.liked_play_after_load = true;
             self.enqueue(Request::Favorites, 0);
         }
+    }
+
+    fn open_current_album(&mut self) {
+        let Some(track) = self.playback.track.clone() else {
+            self.message = Some("Nothing is playing".into());
+            return;
+        };
+        if track.album.is_empty() {
+            self.message = Some("Current track has no album information".into());
+            return;
+        }
+        let album = Album {
+            id: track.album_id.clone(),
+            title: track.album.clone(),
+            artist: track.artist.clone(),
+            cover: track.cover.clone(),
+        };
+        self.album_view = Some(AlbumView {
+            album: album.clone(),
+            tracks: Vec::new(),
+            loading: true,
+        });
+        self.switch_tab(LISTS);
+        self.message = Some(format!("Loading album: {}", album.title));
+        self.enqueue(Request::AlbumTracks(album), 0);
+    }
+
+    fn close_album_view(&mut self) {
+        if self.album_view.take().is_some() {
+            self.selected[LISTS] = 0;
+            if !self.lists_opened {
+                self.load_lists();
+            } else {
+                self.update_rows();
+                self.update_art();
+            }
+        }
+    }
+
+    fn favorite_open_album(&mut self) {
+        let Some(view) = self.album_view.as_ref() else {
+            self.message = Some("Open an album first: A".into());
+            return;
+        };
+        let album = view.album.clone();
+        self.enqueue(Request::FavoriteAlbum(album), 0);
+        self.message = Some("Saving album…".into());
     }
 
     fn begin_shuffle(&mut self, tracks: Vec<Track>, now: Instant) {
@@ -1180,6 +1301,9 @@ impl App {
             Action::Favorites if self.tab == LISTS => self.enqueue(Request::Favorites, 0),
             Action::Daily if self.tab == LISTS => self.enqueue(Request::Daily, 0),
             Action::Favorites | Action::Daily => {}
+            Action::Album => self.open_current_album(),
+            Action::Favorite => self.favorite_open_album(),
+            Action::Back => self.close_album_view(),
         }
         if matches!(self.status, BackendStatus::Setup(_)) {
             self.jobs
@@ -1189,6 +1313,18 @@ impl App {
 
     fn play_selection(&mut self, append: bool) {
         let index = self.selected[self.tab];
+        if self.tab == LISTS
+            && let Some(view) = self.album_view.as_ref()
+        {
+            if append {
+                self.message = Some("Select a song to append to the queue".into());
+                return;
+            }
+            if let Some(track) = view.tracks.get(index).cloned() {
+                self.start_track(track, false);
+            }
+            return;
+        }
         if self.tab == LISTS
             && let Some(entry) = self.list_entry(index)
         {
@@ -1359,6 +1495,7 @@ impl App {
             "daily" => self.play_daily(),
             "liked" => self.play_liked(),
             "library" => self.load_lists(),
+            "album" => self.open_current_album(),
             "login" | "setup" => self.setup = true,
             "refresh" => self.refresh(),
             _ => self.message = Some(format!("Unknown or incomplete command: :{verb}")),
@@ -1889,5 +2026,77 @@ mod tests {
                 .iter()
                 .any(|job| matches!(job.request, Request::StartAlbum(_)))
         );
+    }
+
+    #[test]
+    fn current_album_opens_tracks_and_can_be_favorited() {
+        let mut app = App::new(Box::new(Demo::default()), true, Keymap::default()).unwrap();
+        app.playback.track = Some(Track {
+            id: "song".into(),
+            title: "Song".into(),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            album_id: String::new(),
+            cover: Some("https://example.test/cover.jpg".into()),
+            ..Track::default()
+        });
+        app.jobs.clear();
+        app.open_current_album();
+        let view = app.album_view.as_ref().expect("album view");
+        assert_eq!(view.album.title, "Album");
+        assert!(view.loading);
+        assert!(
+            app.jobs
+                .iter()
+                .any(|job| matches!(job.request, Request::AlbumTracks(_)))
+        );
+
+        app.complete(
+            Work {
+                request: Request::AlbumTracks(Album {
+                    id: String::new(),
+                    title: "Album".into(),
+                    ..Album::default()
+                }),
+                generation: 0,
+            },
+            Ok(Reply::Tracks(vec![Track {
+                id: "album-song".into(),
+                title: "Album Song".into(),
+                album_id: "album-a".into(),
+                playable: true,
+                ..Track::default()
+            }])),
+            Instant::now(),
+        );
+        let view = app.album_view.as_ref().expect("album view");
+        assert_eq!(view.album.id, "album-a");
+        assert_eq!(view.tracks.len(), 1);
+        assert!(!view.loading);
+        assert_eq!(app.rows[LISTS].len(), 1);
+
+        app.jobs.clear();
+        app.favorite_open_album();
+        assert!(
+            app.jobs
+                .iter()
+                .any(|job| matches!(job.request, Request::FavoriteAlbum(_)))
+        );
+        app.complete(
+            Work {
+                request: Request::FavoriteAlbum(Album {
+                    id: "album-a".into(),
+                    title: "Album".into(),
+                    ..Album::default()
+                }),
+                generation: 0,
+            },
+            Ok(Reply::Ack),
+            Instant::now(),
+        );
+        assert!(app.saved_albums.iter().any(|album| album.id == "album-a"));
+
+        app.close_album_view();
+        assert!(app.album_view.is_none());
     }
 }

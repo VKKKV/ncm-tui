@@ -33,6 +33,9 @@ pub(crate) enum BindingAction {
     Refresh,
     Favorites,
     Daily,
+    Album,
+    Favorite,
+    Back,
 }
 
 impl BindingAction {
@@ -54,6 +57,9 @@ impl BindingAction {
             HalfPage(_) => "half page up",
             Search => "search",
             Command => "command line",
+            Album => "album of current track",
+            Favorite => "favorite open album",
+            Back => "back from album",
             _ => return format!("{self:?}"),
         }
         .into()
@@ -351,6 +357,9 @@ impl Default for Keymap {
             ("r", Refresh),
             ("u", Favorites),
             ("d", Daily),
+            ("A", Album),
+            ("f", Favorite),
+            ("<Esc>", Back),
             ("q", Quit),
             ("<C-c>", Quit),
             ("?", Tab(4)),

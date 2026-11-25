@@ -49,6 +49,7 @@ creates `target/release/ncm-tui`.
 | `Space`, `[` / `]`, `+` / `-`, `Left` / `Right` | Pause/resume, previous/next, volume, seek 5 s |
 | `a`, `x`, `y` / `Enter`, `n` / `Esc` | Append song, prompt for clearing queue, confirm or cancel |
 | `d`, `u` | Refresh daily recommendations and favorites in Lists |
+| `A`, `f`, `Esc` | Open current track's album, favorite the open album, leave album view |
 | `r`, `?`, `q` | Refresh, Help, quit |
 
 `g` waits for `t` or `T` for one sequence timeout before jumping to the first row. To use a row
@@ -57,9 +58,15 @@ count that starts with `1`–`5`, prefix it with `0` (`03j` moves three rows).
 In Lists, `/` searches playlists. Elsewhere it searches songs. Press `Enter` on
 an available song or playlist to play it. A dimmed song is unavailable.
 
+`A` opens the current song's album as a song list in Lists. The album view uses
+the album cover in the right panel; `f` favorites the open album and `Esc`
+returns to the saved-list view. `:album` does the same as `A`. If playback state
+omits the album ID, the app looks it up through `search album` using the album
+name and artist before requesting `album tracks`.
+
 Commands include `:q`, `:tab <1–5>`, `:play`, `:pause`, `:next`, `:prev`,
 `:vol <0–100>`, `:seek <seconds>`, `:search <query>`, `:playlist <query>`,
-`:daily`, `:liked`, `:library`, `:login`, `:setup`, and `:refresh`.
+`:daily`, `:liked`, `:library`, `:album`, `:login`, `:setup`, and `:refresh`.
 
 ## Daily and collection playback rules
 
@@ -130,6 +137,9 @@ The real adapter uses the official CLI's JSON output. Its command tree can vary
 with the release and installation. If the CLI rejects an optional Lists command,
 Lists reports the missing capability and supported actions remain available.
 `ncm-cli commands` shows the actual command tree. See [NetEase/skills #15][issue].
+Album favoriting tries `album subscribe`, `album collect`, `album like`, and
+`album favorite` in order; if the installed command tree has none of them, the
+TUI reports the missing capability instead of pretending the album was saved.
 
 Some CLI versions expose only titles or display labels in `state` and `queue`.
 After playing a Search result, the TUI retains that track's metadata for the

@@ -32,6 +32,8 @@ pub struct View<'a> {
     pub pending: bool,
     pub playlist_title: Option<&'a str>,
     pub playlist_label: &'a str,
+    pub lists_title: Option<&'a str>,
+    pub lists_hint: Option<&'a str>,
     pub album_art: Option<&'a Art>,
     pub playlist_art: Option<&'a Art>,
     pub confirm_clear: bool,

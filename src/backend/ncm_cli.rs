@@ -235,9 +235,7 @@ impl NcmCli {
     }
 
     fn album_tracks(&mut self, album: &Album, deadline: Instant) -> Result<Vec<Track>, Error> {
-        if album.id.is_empty() {
-            return Err(Error::InvalidRequest("Missing album ID".to_owned()));
-        }
+        let album = self.resolve_album(album, deadline)?;
         match self.request(
             "album tracks",
             &["album", "tracks", "--albumId", &album.id],
@@ -253,6 +251,74 @@ impl NcmCli {
             )?),
             Err(error) => Err(error),
         }
+    }
+
+    fn resolve_album(&mut self, album: &Album, deadline: Instant) -> Result<Album, Error> {
+        if !album.id.is_empty() {
+            return Ok(album.clone());
+        }
+        if album.title.is_empty() {
+            return Err(Error::InvalidRequest(
+                "Current track has no album information".to_owned(),
+            ));
+        }
+        let query = if album.artist.is_empty() {
+            album.title.clone()
+        } else {
+            format!("{} {}", album.title, album.artist)
+        };
+        let value = self.request(
+            "search album",
+            &["search", "album", "--keyword", &query],
+            Some("Find current track album"),
+            deadline,
+        )?;
+        let albums = json::albums(&value)?;
+        let found = albums
+            .iter()
+            .find(|candidate| {
+                candidate.title.eq_ignore_ascii_case(&album.title)
+                    && (album.artist.is_empty()
+                        || candidate.artist.eq_ignore_ascii_case(&album.artist))
+            })
+            .or_else(|| {
+                albums
+                    .iter()
+                    .find(|candidate| candidate.title.eq_ignore_ascii_case(&album.title))
+            })
+            .or_else(|| albums.first())
+            .cloned()
+            .ok_or_else(|| Error::InvalidResponse(format!("No album found for {}", album.title)))?;
+        Ok(found)
+    }
+
+    fn favorite_album(&mut self, album: &Album, deadline: Instant) -> Result<(), Error> {
+        let album = self.resolve_album(album, deadline)?;
+        let candidates: [(&'static str, &[&str]); 4] = [
+            (
+                "album subscribe",
+                &["album", "subscribe", "--albumId", &album.id],
+            ),
+            (
+                "album collect",
+                &["album", "collect", "--albumId", &album.id],
+            ),
+            ("album like", &["album", "like", "--albumId", &album.id]),
+            (
+                "album favorite",
+                &["album", "favorite", "--albumId", &album.id],
+            ),
+        ];
+        for (operation, args) in candidates {
+            match self.request(operation, args, Some("Favorite album"), deadline) {
+                Ok(_) => return Ok(()),
+                Err(Error::Unsupported(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(Error::Unsupported(
+            "album subscribe (favorite album)".to_owned(),
+        ))
     }
 
     fn set_sequential_mode(&mut self, deadline: Instant) -> Result<(), Error> {
@@ -483,6 +549,12 @@ impl Backend for NcmCli {
             }
             PlayStandalone(track) => {
                 return self.play_standalone(track, deadline).map(|_| Reply::Ack);
+            }
+            AlbumTracks(album) => {
+                return self.album_tracks(album, deadline).map(Reply::Tracks);
+            }
+            FavoriteAlbum(album) => {
+                return self.favorite_album(album, deadline).map(|_| Reply::Ack);
             }
             Lyrics(id) => {
                 return json::lyrics(&self.request(
@@ -1174,6 +1246,56 @@ mod tests {
             ]),
         ];
         assert_eq!(&argv[argv.len() - expected.len()..], expected);
+    }
+
+    #[test]
+    fn album_tracks_and_favorite_resolve_a_missing_album_id() {
+        use Request::*;
+        let dir = TestDir::new();
+        let mut cli = fake(&dir, "", true);
+        let album = Album {
+            id: String::new(),
+            title: "叶惠美".into(),
+            artist: "周杰伦".into(),
+            ..Album::default()
+        };
+        let Reply::Tracks(tracks) = cli.call(&AlbumTracks(album.clone())).unwrap() else {
+            panic!("album tracks")
+        };
+        assert_eq!(tracks[0].title, "专辑一");
+        assert_ack(&mut cli, FavoriteAlbum(album));
+        let argv = dir.read_argv();
+        for expected in [
+            vec![
+                "search",
+                "album",
+                "--keyword",
+                "叶惠美 周杰伦",
+                "--userInput",
+                "Find current track album",
+            ],
+            vec![
+                "album",
+                "tracks",
+                "--albumId",
+                "album-a",
+                "--userInput",
+                "List album tracks",
+            ],
+            vec![
+                "album",
+                "subscribe",
+                "--albumId",
+                "album-a",
+                "--userInput",
+                "Favorite album",
+            ],
+        ] {
+            assert!(
+                argv.iter().any(|args| args[2..] == expected),
+                "missing {expected:?} in {argv:?}"
+            );
+        }
     }
 
     #[test]

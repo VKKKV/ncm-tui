@@ -88,6 +88,8 @@ elif len(command) >= 4 and command[0] == "search" and command[2] == "--keyword":
         if command[4:6] != ["--limit", "20"]:
             quit_with("missing song search limit", 2)
         check_intent(command, 6)
+    elif kind == "album":
+        check_intent(command, 4)
     else:
         check_intent(command, 4)
     if mode == "unsupported" and kind in ("playlist", "all"):
@@ -113,6 +115,10 @@ elif len(command) >= 4 and command[0] == "search" and command[2] == "--keyword":
             print((fixtures / "cli-search.json").read_text(encoding="utf-8"))
     elif kind == "playlist":
         emit({"ok": True, "data": {"result": {"playlists": [playlist]}}})
+    elif kind == "album":
+        emit({"code": 200, "data": {"albums": [{"albumId": "album-a", "name": "叶惠美",
+                                                "artist": {"name": "周杰伦"},
+                                                "picUrl": "https://example.test/album.jpg"}]}})
     elif kind == "all":
         emit({"code": 200, "data": {"songs": [{"name": "Fallback song", "id": "fb"}],
                                     "playlists": [playlist]}})
@@ -137,6 +143,14 @@ elif command[:2] == ["playlist", "collected"]:
     if mode == "unsupported":
         quit_with("error: unknown command 'playlist'", 1)
     emit({"code": 200, "data": {"playlists": [playlist]}})
+elif command[:2] in (
+    ["album", "subscribe"],
+    ["album", "collect"],
+    ["album", "like"],
+    ["album", "favorite"],
+):
+    check_intent(command, 4)
+    emit(ack)
 elif command[:2] == ["album", "collected"]:
     check_intent(command, 2)
     if mode in ("unsupported", "album-fallback"):

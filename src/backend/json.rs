@@ -129,6 +129,13 @@ fn track(value: &Value) -> Option<Track> {
         album: text(value, &["albumName"])
             .or_else(|| album.and_then(|a| scalar(a).or_else(|| text(a, &["name", "title"]))))
             .unwrap_or_default(),
+        album_id: album
+            .and_then(|a| {
+                let (id, _) = ids(a, &["albumId"]);
+                (!id.is_empty()).then_some(id)
+            })
+            .or_else(|| text(value, &["albumId"]))
+            .unwrap_or_default(),
         cover: text(value, COVER_KEYS).or_else(|| album.and_then(|a| text(a, COVER_KEYS))),
         duration: duration(value).unwrap_or_default(),
         playable,

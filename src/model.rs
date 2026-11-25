@@ -5,6 +5,7 @@ pub struct Track {
     pub title: String,
     pub artist: String,
     pub album: String,
+    pub album_id: String,
     pub cover: Option<String>,
     pub duration: f64,
     pub playable: bool,

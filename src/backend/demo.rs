@@ -185,6 +185,12 @@ impl Backend for Demo {
                 self.queue.push(track.clone());
                 self.select(0);
             }
+            Request::AlbumTracks(_) => return Ok(Reply::Tracks(self.songs.clone())),
+            Request::FavoriteAlbum(album) => {
+                if !self.albums.iter().any(|saved| saved.id == album.id) {
+                    self.albums.push(album.clone());
+                }
+            }
         }
         self.state.queue_len = Some(self.queue.len());
         Ok(Reply::Ack)

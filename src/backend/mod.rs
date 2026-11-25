@@ -31,6 +31,8 @@ pub enum Request {
     StartAlbum(Album),
     PlaylistTracks(Playlist),
     PlayStandalone(Track),
+    AlbumTracks(Album),
+    FavoriteAlbum(Album),
 }
 
 #[derive(Debug, Clone)]

@@ -30,6 +30,9 @@ pub enum Action {
     Refresh,
     Favorites,
     Daily,
+    Album,
+    Favorite,
+    Back,
 }
 
 #[derive(Default)]
@@ -297,6 +300,9 @@ impl Input {
             B::Refresh => Action::Refresh,
             B::Favorites => Action::Favorites,
             B::Daily => Action::Daily,
+            B::Album => Action::Album,
+            B::Favorite => Action::Favorite,
+            B::Back => Action::Back,
         }
     }
 }
@@ -351,6 +357,9 @@ mod tests {
             (KeyCode::Char('r'), Action::Refresh),
             (KeyCode::Char('u'), Action::Favorites),
             (KeyCode::Char('d'), Action::Daily),
+            (KeyCode::Char('A'), Action::Album),
+            (KeyCode::Char('f'), Action::Favorite),
+            (KeyCode::Esc, Action::Back),
         ] {
             assert_eq!(input.key(key(code)), expected, "{code:?}");
         }
@@ -378,7 +387,7 @@ mod tests {
         assert_eq!(input.key(ctrl_u), Action::HalfPage(-6));
         assert_eq!(input.key(ctrl_d), Action::HalfPage(1));
         assert_eq!(input.key(ch('7')), Action::None);
-        assert_eq!(input.key(key(KeyCode::Esc)), Action::None);
+        assert_eq!(input.key(key(KeyCode::Esc)), Action::Back);
         assert_eq!(input.key(ch('k')), Action::Move(-1));
         for _ in 0..12 {
             assert_eq!(input.key(ch('9')), Action::None);
