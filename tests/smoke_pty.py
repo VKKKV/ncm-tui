@@ -46,8 +46,11 @@ def smoke(binary, output):
         try:
             # Keep a gate ahead of the application until tmux has the requested size.
             start = scratch / "start"
+            home = scratch / "home"
+            home.mkdir()
             command = (
                 f"while ! test -e {shlex.quote(str(start))}; do sleep 0.05; done; "
+                f"env -u XDG_CONFIG_HOME HOME={shlex.quote(str(home))} "
                 f"TERM=tmux-256color {shlex.quote(str(binary))} --demo; "
                 f"printf '%s\\n' \"$?\" > {shlex.quote(str(status))}"
             )
