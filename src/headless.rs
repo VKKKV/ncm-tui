@@ -51,7 +51,7 @@ pub(crate) fn client(command: &str) -> Result<(String, bool), String> {
         )
     })?;
     stream
-        .set_read_timeout(Some(Duration::from_secs(4)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .map_err(|error| format!("headless socket: {error}"))?;
     stream
         .write_all(format!("{command}\n").as_bytes())
@@ -406,6 +406,7 @@ fn dispatch(app: &mut App, line: &str) -> Value {
             status(app)
         }
         "library" => {
+            app.command("library");
             app.command("tab 4");
             settle(app);
             list(app)
