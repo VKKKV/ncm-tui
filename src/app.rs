@@ -28,15 +28,16 @@ const WORKER_SHUTDOWN_WAIT: Duration = Duration::from_millis(250);
 const MAX_PENDING: usize = 32;
 const SEARCH: usize = 1;
 const QUEUE: usize = 2;
-const LISTS: usize = 3;
-const HELP: usize = 4;
+const PLAYLISTS: usize = 3;
+const ALBUMS: usize = 4;
+const HELP: usize = 5;
+const TAB_COUNT: usize = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ListEntry {
     Daily(usize),
     Favorite(usize),
     SavedPlaylist(usize),
-    SavedAlbum(usize),
     SearchPlaylist(usize),
 }
 
@@ -217,7 +218,7 @@ pub struct App {
     tab: usize,
     rail: usize,
     rail_focused: bool,
-    selected: [usize; 5],
+    selected: [usize; TAB_COUNT],
     input: Input,
     help_offset: usize,
     viewport: (u16, u16),
@@ -238,18 +239,19 @@ pub struct App {
     playlists: Vec<Playlist>,
     lists_opened: bool,
     daily_gate: DailyGate,
+    daily_autoplay: bool,
     daily_autoplay_done: bool,
     flow: PlaybackFlow,
     flow_ticket: u64,
     buffer: BufferState,
     progress: Option<ProgressSample>,
-    rows: [Vec<Row>; 4],
+    rows: [Vec<Row>; TAB_COUNT],
     query: String,
     playlist_query: String,
     generation: u64,
     playlist_generation: u64,
     album_generation: u64,
-    notices: [Option<String>; 4],
+    notices: [Option<String>; TAB_COUNT],
     list_errors: [Option<String>; 5],
     message: Option<String>,
     known_songs: HashMap<String, Track>,
@@ -292,7 +294,7 @@ impl App {
             tab: 0,
             rail: 0,
             rail_focused: false,
-            selected: [0; 5],
+            selected: [0; TAB_COUNT],
             input: Input::new(keymap),
             help_offset: 0,
             viewport: (120, 36),
@@ -313,6 +315,7 @@ impl App {
             playlists: Vec::new(),
             lists_opened: false,
             daily_gate: DailyGate::from_env(),
+            daily_autoplay: true,
             daily_autoplay_done: false,
             flow: PlaybackFlow::Idle,
             flow_ticket: 0,
@@ -363,10 +366,12 @@ impl App {
             lyrics: &self.lyrics,
             rows,
             selected: self.selected[self.tab],
-            query: if self.tab == LISTS {
+            query: if self.tab == PLAYLISTS {
                 &self.playlist_query
-            } else {
+            } else if self.tab == SEARCH {
                 &self.query
+            } else {
+                ""
             },
             notice,
             message: self.message.as_deref(),
@@ -383,9 +388,9 @@ impl App {
                 .map(|view| view.album.title.as_str()),
             lists_hint: self.album_view.as_ref().map(|view| {
                 if view.loading {
-                    "loading… · f favorite · Esc back"
+                    "loading… · F favorite · Esc back"
                 } else {
-                    "f favorite · Esc back"
+                    "F favorite · Esc back"
                 }
             }),
             album_art: self.album.art.as_deref(),
@@ -496,6 +501,29 @@ impl App {
 
     pub fn paste(&mut self, text: &str) {
         self.input.paste(text);
+    }
+
+    pub(crate) fn is_quit(&self) -> bool {
+        self.quit
+    }
+
+    pub(crate) fn is_ready(&self) -> bool {
+        matches!(self.status, BackendStatus::Ready)
+    }
+
+    pub(crate) fn disable_daily_autoplay(&mut self) {
+        self.daily_autoplay = false;
+    }
+
+    pub(crate) fn busy(&self) -> bool {
+        self.in_flight || !self.jobs.is_empty()
+    }
+
+    pub(crate) fn select(&mut self, index: usize) {
+        self.rail_focused = false;
+        let row_tab = if self.tab == 0 { QUEUE } else { self.tab };
+        self.selected[self.tab] = index.min(self.rows[row_tab].len().saturating_sub(1));
+        self.update_art();
     }
 
     fn cancel_flow(&mut self) {
@@ -616,7 +644,7 @@ impl App {
                     self.setup = false;
                     self.refresh_state();
                     self.enqueue(Queue, 0);
-                    if self.tab == LISTS {
+                    if matches!(self.tab, PLAYLISTS | ALBUMS) {
                         self.load_lists();
                     }
                     self.maybe_autoplay_daily();
@@ -833,6 +861,21 @@ impl App {
                 self.refresh_state();
                 self.enqueue(Queue, 0);
             }
+            (Like(id, liked), Ok(Reply::Ack)) => {
+                if self
+                    .playback
+                    .track
+                    .as_ref()
+                    .is_some_and(|track| track.id == id)
+                {
+                    self.playback.liked = Some(liked);
+                }
+                self.message = Some(if liked {
+                    "Added to liked songs".into()
+                } else {
+                    "Removed from liked songs".into()
+                });
+            }
             (StartAlbum(_), Ok(Reply::Ack)) => {
                 self.message = Some("Album started in sequential mode".into());
                 self.last_played = None;
@@ -946,6 +989,17 @@ impl App {
             Request::FavoriteAlbum(_) => {
                 self.message = Some(format!("Favorite album: {text}"));
             }
+            Request::Like(id, liked) => {
+                if self
+                    .playback
+                    .track
+                    .as_ref()
+                    .is_some_and(|track| &track.id == id)
+                {
+                    self.playback.liked = Some(!liked);
+                }
+                self.message = Some(format!("Like: {text}"));
+            }
             Request::Lyrics(_) => self.message = Some(format!("Lyrics: {text}")),
             _ => self.message = Some(text),
         }
@@ -953,14 +1007,14 @@ impl App {
 
     fn list_notice(&mut self, index: usize, notice: Option<String>) {
         self.list_errors[index] = notice;
-        let line = self
-            .list_errors
+        let tab = if index == 3 { ALBUMS } else { PLAYLISTS };
+        let slots: &[usize] = if tab == ALBUMS { &[3] } else { &[0, 1, 2, 4] };
+        let line = slots
             .iter()
-            .flatten()
-            .cloned()
+            .filter_map(|slot| self.list_errors[*slot].as_deref())
             .collect::<Vec<_>>()
             .join(" · ");
-        self.notices[LISTS] = (!line.is_empty()).then_some(line);
+        self.notices[tab] = (!line.is_empty()).then_some(line);
     }
 
     fn remember_tracks(&mut self, tracks: &[Track]) {
@@ -1194,21 +1248,16 @@ impl App {
         self.play_liked();
     }
 
-    fn list_len(&self) -> usize {
-        self.daily.len()
-            + self.favorites.len()
-            + self.saved_playlists.len()
-            + self.saved_albums.len()
-            + self.playlists.len()
+    fn playlist_len(&self) -> usize {
+        self.daily.len() + self.favorites.len() + self.saved_playlists.len() + self.playlists.len()
     }
 
-    fn list_entry(&self, index: usize) -> Option<ListEntry> {
+    fn playlist_entry(&self, index: usize) -> Option<ListEntry> {
         let mut start = 0;
         for (len, entry) in [
             (self.daily.len(), ListEntry::Daily as fn(usize) -> _),
             (self.favorites.len(), ListEntry::Favorite),
             (self.saved_playlists.len(), ListEntry::SavedPlaylist),
-            (self.saved_albums.len(), ListEntry::SavedAlbum),
             (self.playlists.len(), ListEntry::SearchPlaylist),
         ] {
             if index < start + len {
@@ -1220,24 +1269,38 @@ impl App {
     }
 
     fn cover_item(&self) -> Option<CoverItem<'_>> {
-        if let Some(view) = self.album_view.as_ref() {
-            return Some(CoverItem::Album(&view.album));
+        if self.tab == ALBUMS {
+            return self
+                .album_view
+                .as_ref()
+                .map(|view| CoverItem::Album(&view.album))
+                .or_else(|| {
+                    self.saved_albums
+                        .get(self.selected[ALBUMS])
+                        .map(CoverItem::Album)
+                });
         }
-        (self.tab == LISTS)
-            .then(|| self.list_entry(self.selected[LISTS]))
-            .flatten()
-            .and_then(|entry| match entry {
-                ListEntry::Favorite(index) => self.favorites.get(index).map(CoverItem::Playlist),
-                ListEntry::SavedPlaylist(index) => {
-                    self.saved_playlists.get(index).map(CoverItem::Playlist)
-                }
-                ListEntry::SearchPlaylist(index) => {
-                    self.playlists.get(index).map(CoverItem::Playlist)
-                }
-                ListEntry::SavedAlbum(index) => self.saved_albums.get(index).map(CoverItem::Album),
-                ListEntry::Daily(_) => None,
-            })
-            .or_else(|| self.favorites.first().map(CoverItem::Playlist))
+        if self.tab == PLAYLISTS {
+            return self
+                .playlist_entry(self.selected[PLAYLISTS])
+                .and_then(|entry| match entry {
+                    ListEntry::Favorite(index) => {
+                        self.favorites.get(index).map(CoverItem::Playlist)
+                    }
+                    ListEntry::SavedPlaylist(index) => {
+                        self.saved_playlists.get(index).map(CoverItem::Playlist)
+                    }
+                    ListEntry::SearchPlaylist(index) => {
+                        self.playlists.get(index).map(CoverItem::Playlist)
+                    }
+                    ListEntry::Daily(_) => None,
+                })
+                .or_else(|| self.favorites.first().map(CoverItem::Playlist));
+        }
+        if matches!(self.tab, 0..=2) {
+            return self.favorites.first().map(CoverItem::Playlist);
+        }
+        None
     }
 
     fn update_art(&mut self) {
@@ -1275,39 +1338,36 @@ impl App {
                     row
                 })
                 .collect();
-        let list_rows = if let Some(view) = self.album_view.as_ref() {
+        let mut playlist_rows = Vec::with_capacity(self.playlist_len());
+        for index in 0..self.playlist_len() {
+            let row = match self.playlist_entry(index) {
+                Some(ListEntry::Daily(index)) => self.daily.get(index).map(song_row),
+                Some(ListEntry::Favorite(index)) => self
+                    .favorites
+                    .get(index)
+                    .map(|list| playlist_row(list, "Liked playlist · random")),
+                Some(ListEntry::SavedPlaylist(index)) => self
+                    .saved_playlists
+                    .get(index)
+                    .map(|list| playlist_row(list, "Saved playlist · sequential")),
+                Some(ListEntry::SearchPlaylist(index)) => self
+                    .playlists
+                    .get(index)
+                    .map(|list| playlist_row(list, "Playlist · sequential")),
+                None => None,
+            };
+            if let Some(row) = row {
+                playlist_rows.push(row);
+            }
+        }
+        self.rows[PLAYLISTS] = playlist_rows;
+        self.rows[ALBUMS] = if let Some(view) = self.album_view.as_ref() {
             view.tracks.iter().map(song_row).collect()
         } else {
-            let mut rows = Vec::with_capacity(self.list_len());
-            for index in 0..self.list_len() {
-                let row = match self.list_entry(index) {
-                    Some(ListEntry::Daily(index)) => self.daily.get(index).map(song_row),
-                    Some(ListEntry::Favorite(index)) => self
-                        .favorites
-                        .get(index)
-                        .map(|list| playlist_row(list, "Liked playlist · random")),
-                    Some(ListEntry::SavedPlaylist(index)) => self
-                        .saved_playlists
-                        .get(index)
-                        .map(|list| playlist_row(list, "Saved playlist · sequential")),
-                    Some(ListEntry::SavedAlbum(index)) => {
-                        self.saved_albums.get(index).map(album_row)
-                    }
-                    Some(ListEntry::SearchPlaylist(index)) => self
-                        .playlists
-                        .get(index)
-                        .map(|list| playlist_row(list, "Playlist · sequential")),
-                    None => None,
-                };
-                if let Some(row) = row {
-                    rows.push(row);
-                }
-            }
-            rows
+            self.saved_albums.iter().map(album_row).collect()
         };
-        self.rows[LISTS] = list_rows;
         self.selected[0] = self.selected[0].min(self.rows[QUEUE].len().saturating_sub(1));
-        for index in [SEARCH, QUEUE, LISTS] {
+        for index in [SEARCH, QUEUE, PLAYLISTS, ALBUMS] {
             self.selected[index] =
                 self.selected[index].min(self.rows[index].len().saturating_sub(1));
         }
@@ -1315,7 +1375,8 @@ impl App {
     }
 
     fn maybe_autoplay_daily(&mut self) {
-        if self.daily_autoplay_done
+        if !self.daily_autoplay
+            || self.daily_autoplay_done
             || !self.daily_gate.should_play()
             || !matches!(self.status, BackendStatus::Ready)
         {
@@ -1379,6 +1440,10 @@ impl App {
             artist: track.artist.clone(),
             cover: track.cover.clone(),
         };
+        self.open_album(album);
+    }
+
+    fn open_album(&mut self, album: Album) {
         self.album_generation = self.album_generation.wrapping_add(1);
         let generation = self.album_generation;
         self.album_view = Some(AlbumView {
@@ -1387,8 +1452,8 @@ impl App {
             loading: true,
             generation,
         });
-        self.selected[LISTS] = 0;
-        self.switch_tab(LISTS);
+        self.selected[ALBUMS] = 0;
+        self.switch_tab(ALBUMS);
         self.update_rows();
         self.message = Some(format!("Loading album: {}", album.title));
         self.enqueue(Request::AlbumTracks(album), generation);
@@ -1396,7 +1461,7 @@ impl App {
 
     fn close_album_view(&mut self) {
         if self.album_view.take().is_some() {
-            self.selected[LISTS] = 0;
+            self.selected[ALBUMS] = 0;
             if !self.lists_opened {
                 self.load_lists();
             } else {
@@ -1404,6 +1469,25 @@ impl App {
                 self.update_art();
             }
         }
+    }
+
+    fn toggle_like(&mut self) {
+        let Some(track) = self.playback.track.clone() else {
+            self.message = Some("Nothing is playing".into());
+            return;
+        };
+        if track.id.is_empty() {
+            self.message = Some("Current track has no ID".into());
+            return;
+        }
+        let liked = !self.playback.liked.unwrap_or(false);
+        self.playback.liked = Some(liked);
+        self.message = Some(if liked {
+            "Adding to liked songs…".into()
+        } else {
+            "Removing from liked songs…".into()
+        });
+        self.enqueue(Request::Like(track.id, liked), 0);
     }
 
     fn favorite_open_album(&mut self) {
@@ -1506,7 +1590,7 @@ impl App {
         if tab == QUEUE {
             self.enqueue(Request::Queue, 0);
         }
-        if tab == LISTS && !self.lists_opened {
+        if matches!(tab, PLAYLISTS | ALBUMS) && !self.lists_opened {
             self.load_lists();
         }
         self.update_art();
@@ -1519,7 +1603,7 @@ impl App {
 
     fn move_selection(&mut self, offset: i32) {
         if self.rail_focused {
-            self.rail = shifted(self.rail, offset, 5);
+            self.rail = shifted(self.rail, offset, TAB_COUNT);
         } else if self.tab == HELP {
             self.help_offset = self
                 .help_offset
@@ -1533,7 +1617,7 @@ impl App {
         }
     }
 
-    fn action(&mut self, action: Action) {
+    pub(crate) fn action(&mut self, action: Action) {
         if matches!(self.status, BackendStatus::Setup(_)) {
             let allowed = match &action {
                 Action::None
@@ -1575,11 +1659,12 @@ impl App {
         match action {
             Action::None => {}
             Action::Quit => self.quit = true,
-            Action::Tab(tab) if tab < 5 => self.switch_tab(tab),
+            Action::Tab(tab) if tab < TAB_COUNT => self.switch_tab(tab),
             Action::Tab(_) => {}
-            Action::Cycle(delta) => {
-                self.switch_tab((self.tab as i32 + delta.rem_euclid(5)).rem_euclid(5) as usize)
-            }
+            Action::Cycle(delta) => self.switch_tab(
+                (self.tab as i32 + delta.rem_euclid(TAB_COUNT as i32)).rem_euclid(TAB_COUNT as i32)
+                    as usize,
+            ),
             Action::FocusRail => {
                 self.rail_focused = true;
                 self.rail = self.tab;
@@ -1599,7 +1684,7 @@ impl App {
             }
             Action::Enter if self.rail_focused => self.switch_tab(self.rail),
             Action::Enter => self.play_selection(false),
-            Action::Search(query) => self.search(query, self.tab == LISTS),
+            Action::Search(query) => self.jump(query),
             Action::Command(command) => self.command(&command),
             Action::Toggle => self.enqueue(
                 if self.playback.playing {
@@ -1647,13 +1732,23 @@ impl App {
                 self.enqueue(Request::Clear, 0);
             }
             Action::Refresh => self.refresh(),
-            Action::Favorites if self.tab == LISTS => {
+            Action::Favorites if self.tab == PLAYLISTS => {
                 self.enqueue(Request::Favorites, self.flow_ticket)
             }
-            Action::Daily if self.tab == LISTS => self.enqueue(Request::Daily, self.flow_ticket),
+            Action::Daily if self.tab == PLAYLISTS => {
+                self.enqueue(Request::Daily, self.flow_ticket)
+            }
             Action::Favorites | Action::Daily => {}
+            Action::Album if self.tab == ALBUMS && self.album_view.is_none() => {
+                if let Some(album) = self.saved_albums.get(self.selected[ALBUMS]).cloned() {
+                    self.open_album(album);
+                } else {
+                    self.open_current_album();
+                }
+            }
             Action::Album => self.open_current_album(),
             Action::Favorite => self.favorite_open_album(),
+            Action::Like => self.toggle_like(),
             Action::Back => {
                 if self.setup {
                     self.setup = false;
@@ -1666,7 +1761,7 @@ impl App {
 
     fn play_selection(&mut self, append: bool) {
         let index = self.selected[self.tab];
-        if self.tab == LISTS
+        if self.tab == ALBUMS
             && let Some(view) = self.album_view.as_ref()
         {
             if append {
@@ -1678,8 +1773,21 @@ impl App {
             }
             return;
         }
-        if self.tab == LISTS
-            && let Some(entry) = self.list_entry(index)
+        if self.tab == ALBUMS
+            && let Some(album) = self.saved_albums.get(index).cloned()
+        {
+            if append {
+                self.message = Some("Select a song to append to the queue".into());
+                return;
+            }
+            self.cancel_buffering();
+            self.progress = None;
+            self.cancel_flow();
+            self.enqueue(Request::StartAlbum(album), 0);
+            return;
+        }
+        if self.tab == PLAYLISTS
+            && let Some(entry) = self.playlist_entry(index)
         {
             if append {
                 self.message = Some("Select a song to append to the queue".into());
@@ -1707,14 +1815,6 @@ impl App {
                         self.progress = None;
                         self.cancel_flow();
                         self.enqueue(Request::StartPlaylist(list), 0);
-                    }
-                }
-                ListEntry::SavedAlbum(index) => {
-                    if let Some(album) = self.saved_albums.get(index).cloned() {
-                        self.cancel_buffering();
-                        self.progress = None;
-                        self.cancel_flow();
-                        self.enqueue(Request::StartAlbum(album), 0);
                     }
                 }
                 ListEntry::SearchPlaylist(index) => {
@@ -1781,12 +1881,60 @@ impl App {
         }
     }
 
+    fn jump(&mut self, query: String) {
+        let query = query.trim();
+        if query.is_empty() {
+            return;
+        }
+        if self.tab == SEARCH {
+            self.search(query.into(), false);
+            return;
+        }
+        if self.tab == 0 {
+            let needle = query.to_lowercase();
+            if let Some(line) = self
+                .lyrics
+                .iter()
+                .find(|line| line.text.to_lowercase().contains(&needle))
+            {
+                let at = line.at;
+                let text = line.text.clone();
+                self.seek(at);
+                self.message = Some(format!("Jump lyric: {text}"));
+            } else {
+                self.message = Some(format!("No lyric match: {query}"));
+            }
+            return;
+        }
+        let tab = match self.tab {
+            QUEUE | PLAYLISTS | ALBUMS => self.tab,
+            _ => {
+                self.message = Some("Jump needs a list view".into());
+                return;
+            }
+        };
+        let needle = query.to_lowercase();
+        let found = self.rows[tab].iter().position(|row| {
+            row.title.to_lowercase().contains(&needle)
+                || row.detail.to_lowercase().contains(&needle)
+        });
+        if let Some(index) = found {
+            let title = self.rows[tab][index].title.clone();
+            self.switch_tab(tab);
+            self.selected[tab] = index;
+            self.update_art();
+            self.message = Some(format!("Jump: {title}"));
+        } else {
+            self.message = Some(format!("No match: {query}"));
+        }
+    }
+
     fn search(&mut self, query: String, playlist: bool) {
         let query = query.trim();
         if query.is_empty() {
             return;
         }
-        self.switch_tab(if playlist { LISTS } else { SEARCH });
+        self.switch_tab(if playlist { PLAYLISTS } else { SEARCH });
         self.selected[self.tab] = 0;
         if playlist {
             self.album_view = None;
@@ -1823,29 +1971,32 @@ impl App {
         match self.tab {
             0 | QUEUE => self.enqueue(Request::Queue, 0),
             SEARCH if !self.query.is_empty() => self.search(self.query.clone(), false),
-            LISTS => {
+            PLAYLISTS => {
+                self.load_lists();
+                if !self.playlist_query.is_empty() {
+                    self.playlist_generation = self.playlist_generation.wrapping_add(1);
+                    self.list_notice(4, None);
+                    self.enqueue(
+                        Request::SearchPlaylist(self.playlist_query.clone()),
+                        self.playlist_generation,
+                    );
+                }
+            }
+            ALBUMS => {
                 if let Some(view) = self.album_view.as_mut() {
                     view.loading = true;
                     let album = view.album.clone();
                     let generation = view.generation;
                     self.enqueue(Request::AlbumTracks(album), generation);
                 } else {
-                    self.load_lists();
-                    if !self.playlist_query.is_empty() {
-                        self.playlist_generation = self.playlist_generation.wrapping_add(1);
-                        self.list_notice(4, None);
-                        self.enqueue(
-                            Request::SearchPlaylist(self.playlist_query.clone()),
-                            self.playlist_generation,
-                        );
-                    }
+                    self.enqueue(Request::SavedAlbums, 0);
                 }
             }
             _ => {}
         }
     }
 
-    fn command(&mut self, line: &str) {
+    pub(crate) fn command(&mut self, line: &str) {
         let line = line.trim();
         let (verb, arg) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
         let arg = arg.trim();
@@ -1853,8 +2004,8 @@ impl App {
             "" => {}
             "q" => self.quit = true,
             "tab" => match arg.parse::<usize>() {
-                Ok(n @ 1..=5) => self.switch_tab(n - 1),
-                _ => self.message = Some("Usage: :tab 1–5".into()),
+                Ok(n @ 1..=6) => self.switch_tab(n - 1),
+                _ => self.message = Some("Usage: :tab 1–6".into()),
             },
             "play" => {
                 self.cancel_buffering();
@@ -2406,6 +2557,129 @@ mod tests {
     }
 
     #[test]
+    fn like_toggles_current_track_and_only_accepts_its_reply() {
+        let mut app = App::new(Box::new(TestBackend), Keymap::default()).unwrap();
+        app.playback.track = Some(Track {
+            id: "song".into(),
+            title: "Song".into(),
+            playable: true,
+            ..Track::default()
+        });
+        app.playback.liked = Some(false);
+        app.jobs.clear();
+
+        app.action(Action::Like);
+        assert_eq!(app.playback.liked, Some(true));
+        assert!(
+            app.jobs
+                .iter()
+                .any(|job| matches!(job.request, Request::Like(ref id, true) if id == "song"))
+        );
+
+        app.complete(
+            Work {
+                request: Request::Like("song".into(), true),
+                generation: 0,
+            },
+            Ok(Reply::Ack),
+            Instant::now(),
+        );
+        assert_eq!(app.playback.liked, Some(true));
+        assert_eq!(app.message.as_deref(), Some("Added to liked songs"));
+
+        app.jobs.clear();
+        app.action(Action::Like);
+        assert_eq!(app.playback.liked, Some(false));
+        app.complete(
+            Work {
+                request: Request::Like("song".into(), false),
+                generation: 0,
+            },
+            Err(Error::InvalidResponse("reset".into())),
+            Instant::now(),
+        );
+        assert_eq!(app.playback.liked, Some(true));
+        assert!(app.message.as_deref().unwrap_or_default().contains("Like:"));
+    }
+
+    #[test]
+    fn slash_jumps_lyrics_on_now_and_lists_on_other_tabs() {
+        let mut app = App::new(Box::new(TestBackend), Keymap::default()).unwrap();
+        app.playback.track = Some(Track {
+            id: "song".into(),
+            title: "Song".into(),
+            duration: 180.0,
+            playable: true,
+            ..Track::default()
+        });
+        app.lyrics = vec![Lyric {
+            at: 42.0,
+            text: "the line to find".into(),
+        }];
+        app.jobs.clear();
+        app.action(Action::Search("line".into()));
+        assert_eq!(app.tab, 0);
+        assert!(
+            app.jobs
+                .iter()
+                .any(|job| matches!(job.request, Request::Seek(seconds) if seconds == 42.0))
+        );
+        assert!(
+            app.message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Jump lyric")
+        );
+    }
+
+    #[test]
+    fn slash_jumps_current_list_and_keeps_song_search_on_the_search_tab() {
+        let mut app = App::new(Box::new(TestBackend), Keymap::default()).unwrap();
+        app.queue = vec![
+            Track {
+                id: "one".into(),
+                title: "First".into(),
+                playable: true,
+                ..Track::default()
+            },
+            Track {
+                id: "two".into(),
+                title: "Second".into(),
+                playable: true,
+                ..Track::default()
+            },
+        ];
+        app.tab = QUEUE;
+        app.update_rows();
+        app.selected[QUEUE] = 0;
+        app.jobs.clear();
+        app.action(Action::Search("second".into()));
+        assert_eq!(app.tab, QUEUE);
+        assert_eq!(app.selected[QUEUE], 1);
+        assert!(
+            !app.jobs
+                .iter()
+                .any(|job| matches!(job.request, Request::Search(_)))
+        );
+
+        app.tab = SEARCH;
+        app.songs = vec![Track {
+            id: "song".into(),
+            title: "Song".into(),
+            playable: true,
+            ..Track::default()
+        }];
+        app.update_rows();
+        app.jobs.clear();
+        app.action(Action::Search("song".into()));
+        assert!(
+            app.jobs
+                .iter()
+                .any(|job| matches!(job.request, Request::Search(_)))
+        );
+    }
+
+    #[test]
     fn lists_sections_map_to_forced_playback_requests() {
         let mut app = App::new(Box::new(TestBackend), Keymap::default()).unwrap();
         app.daily = vec![Track {
@@ -2436,18 +2710,18 @@ mod tests {
             ..Playlist::default()
         }];
         app.update_rows();
-        assert_eq!(app.list_len(), 5);
-        assert_eq!(app.list_entry(0), Some(ListEntry::Daily(0)));
-        assert_eq!(app.list_entry(1), Some(ListEntry::Favorite(0)));
-        assert_eq!(app.list_entry(2), Some(ListEntry::SavedPlaylist(0)));
-        assert_eq!(app.list_entry(3), Some(ListEntry::SavedAlbum(0)));
-        assert_eq!(app.list_entry(4), Some(ListEntry::SearchPlaylist(0)));
-        assert!(app.rows[LISTS][1].detail.contains("random"));
-        assert!(app.rows[LISTS][2].detail.contains("sequential"));
-        assert!(app.rows[LISTS][3].detail.contains("sequential"));
+        assert_eq!(app.playlist_len(), 4);
+        assert_eq!(app.playlist_entry(0), Some(ListEntry::Daily(0)));
+        assert_eq!(app.playlist_entry(1), Some(ListEntry::Favorite(0)));
+        assert_eq!(app.playlist_entry(2), Some(ListEntry::SavedPlaylist(0)));
+        assert_eq!(app.playlist_entry(3), Some(ListEntry::SearchPlaylist(0)));
+        assert!(app.rows[PLAYLISTS][1].detail.contains("random"));
+        assert!(app.rows[PLAYLISTS][2].detail.contains("sequential"));
+        assert!(app.rows[PLAYLISTS][3].detail.contains("sequential"));
+        assert_eq!(app.rows[ALBUMS].len(), 1);
 
-        app.tab = LISTS;
-        app.selected[LISTS] = 1;
+        app.tab = PLAYLISTS;
+        app.selected[PLAYLISTS] = 1;
         app.play_selection(false);
         assert!(
             app.jobs
@@ -2455,7 +2729,7 @@ mod tests {
                 .any(|job| matches!(job.request, Request::PlaylistTracks(_)))
         );
         app.jobs.clear();
-        app.selected[LISTS] = 2;
+        app.selected[PLAYLISTS] = 2;
         app.play_selection(false);
         assert!(
             app.jobs
@@ -2463,7 +2737,16 @@ mod tests {
                 .any(|job| matches!(job.request, Request::StartPlaylist(_)))
         );
         app.jobs.clear();
-        app.selected[LISTS] = 3;
+        app.selected[PLAYLISTS] = 3;
+        app.play_selection(false);
+        assert!(
+            app.jobs
+                .iter()
+                .any(|job| matches!(job.request, Request::StartPlaylist(_)))
+        );
+        app.jobs.clear();
+        app.tab = ALBUMS;
+        app.selected[ALBUMS] = 0;
         app.play_selection(false);
         assert!(
             app.jobs
@@ -2490,7 +2773,7 @@ mod tests {
             let view = app.album_view.as_ref().expect("album view");
             assert_eq!(view.album.title, "Album");
             assert!(view.loading);
-            assert!(app.rows[LISTS].is_empty());
+            assert!(app.rows[PLAYLISTS].is_empty());
             view.generation
         };
         assert!(
@@ -2521,7 +2804,7 @@ mod tests {
         assert_eq!(view.album.id, "album-a");
         assert_eq!(view.tracks.len(), 1);
         assert!(!view.loading);
-        assert_eq!(app.rows[LISTS].len(), 1);
+        assert_eq!(app.rows[ALBUMS].len(), 1);
 
         app.jobs.clear();
         app.favorite_open_album();
@@ -2802,7 +3085,7 @@ mod tests {
         let gen_a = app.album_view.as_ref().unwrap().generation;
         assert_eq!(
             app.view(now).lists_hint,
-            Some("loading… · f favorite · Esc back")
+            Some("loading… · F favorite · Esc back")
         );
         app.favorite_open_album();
         app.close_album_view();

@@ -33,6 +33,7 @@ pub(crate) enum BindingAction {
     ConfirmClear,
     Refresh,
     Favorites,
+    Like,
     Daily,
     Album,
     Favorite,
@@ -44,7 +45,7 @@ impl BindingAction {
         use BindingAction::*;
         match self {
             Quit => "quit",
-            Tab(4) => "help / tab 5",
+            Tab(5) => "help",
             Tab(n) => return format!("tab {}", n + 1),
             Cycle(n) if n > 0 => "tab next",
             Cycle(_) => "tab previous",
@@ -59,7 +60,8 @@ impl BindingAction {
             Search => "search",
             Command => "command line",
             Music => "music controls",
-            Album => "album of current track",
+            Album => "open album",
+            Like => "like current song",
             Favorite => "favorite open album",
             Back => "back from album",
             _ => return format!("{self:?}"),
@@ -218,7 +220,7 @@ pub(crate) fn vim_action(rhs: &str) -> Option<BindingAction> {
         "gt" => return Some(Cycle(1)),
         "gT" => return Some(Cycle(-1)),
         "/" => return Some(Search),
-        "?" => return Some(Tab(4)),
+        "?" => return Some(Tab(5)),
         _ => {}
     }
     if let Some(n) = rhs.strip_suffix("gt") {
@@ -362,11 +364,12 @@ impl Default for Keymap {
             ("u", Favorites),
             ("d", Daily),
             ("A", Album),
-            ("f", Favorite),
+            ("f", Like),
+            ("F", Favorite),
             ("<Esc>", Back),
             ("q", Quit),
             ("<C-c>", Quit),
-            ("?", Tab(4)),
+            ("?", Tab(5)),
         ]
         .into_iter()
         .map(|(lhs, action)| {
@@ -480,7 +483,7 @@ mod tests {
             ("<C-u>zv", HalfPage(-1)),
             ("/", Search),
             (":", Command),
-            ("?", Tab(4)),
+            ("?", Tab(5)),
         ] {
             assert_eq!(vim_action(rhs), Some(expected), "{rhs}");
         }

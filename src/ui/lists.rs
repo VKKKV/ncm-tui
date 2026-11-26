@@ -15,20 +15,25 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, view: &View<'_>) {
     let (label, hint, empty) = match view.tab {
         1 => ("SEARCH", "[/] search songs", "No results"),
         2 => ("QUEUE", "[x] clear", "Queue is empty"),
-        3 if album_view.is_some() => (
+        3 => (
+            "PLAYLISTS",
+            "[d] daily  [u] favorites  Enter play",
+            "No playlists or daily recommendations",
+        ),
+        4 if album_view.is_some() => (
             "ALBUM",
-            view.lists_hint.unwrap_or("f favorite · Esc back"),
+            view.lists_hint.unwrap_or("F favorite · Esc back"),
             "No album tracks",
         ),
-        3 => (
-            "LISTS",
-            "[d] daily  [u] favorites  Enter play",
-            "No lists or recommendations",
+        4 => (
+            "ALBUMS",
+            "Enter play  [A] open  [r] refresh",
+            "No saved albums",
         ),
         _ => ("", "", "No results"),
     };
     let mut spans = vec![Span::styled(label, BOLD), Span::raw("  ")];
-    if album_view.is_some() {
+    if view.tab == 4 && album_view.is_some() {
         spans.push(Span::styled(clean(album_view.unwrap_or_default()), TEXT));
         spans.push(Span::styled("  ", MUTED));
         spans.push(Span::styled(hint, MUTED));
@@ -142,32 +147,17 @@ pub(super) fn setup(frame: &mut Frame, area: Rect, view: &View<'_>) {
 }
 
 const KEYMAP: &[&str] = &[
-    "gt / gT  Tab/Shift+Tab  Cycle",
-    "1–5   Jump to tab",
-    "h/l   Focus rail/main",
-    "j/k   Move · g/G   First/last",
-    "Ctrl+u/d   Half page",
-    "Enter   Play/Open tab or list",
-    "/  Search (playlist in Lists)",
-    ":   Command · Esc   Cancel",
-    "Space   Toggle playback",
-    "Daily first: sequential",
-    "Daily finish: liked shuffle",
-    "Liked playlist: shuffle",
-    "Saved lists: sequential",
-    "[ / ]   Previous/next track",
-    "Left/Right   Seek −/+",
-    "+/-   Adjust volume",
-    "i/a   MUSIC control mode",
-    "h/l   Previous/next track",
-    "j/k   Volume down/up",
-    "H/L   Seek −/+ · Space toggle",
-    "Esc   Leave MUSIC",
-    "Ctrl+a   Append · x   Clear",
-    "d/u   Refresh daily/favorites",
-    "A   Open current album",
-    "f   Favorite album · Esc back",
-    "r   Refresh · ? Help · q Quit",
+    "TABS    gt/gT · 1–5 · ?",
+    "FOCUS   h rail · l main",
+    "MOVE    j/k · g/G · Ctrl-u/d",
+    "OPEN    Enter · A album · Esc back",
+    "SEARCH  / jump lyrics/list · 2 songs",
+    "PLAY    Space · [ ] · ←/→ · +/−",
+    "MUSIC   i/a · hjkl · H/L · Space",
+    "PLAYLISTS d daily · u favorites · r refresh",
+    "LIKE    f song · F album",
+    "EDIT    : command · Ctrl-a queue · x clear",
+    "QUIT    q",
 ];
 
 const COMMANDS: &[&str] = &[
@@ -207,11 +197,11 @@ impl<'a> Help<'a> {
         let mut keys = vec![Line::styled("KEYMAP", BOLD)];
         keys.extend(KEYMAP.iter().map(|&key| Line::styled(key, TEXT)));
 
-        let mut info = vec![Line::styled("COMMANDS", BOLD)];
-        info.extend(COMMANDS.iter().map(|&command| Line::styled(command, TEXT)));
-        info.push(Line::default());
-        info.push(Line::styled("SETUP", BOLD));
-        info.extend(SETUP_COMMANDS.map(|command| Line::styled(command, TEXT)));
+        let mut commands = vec![Line::styled("COMMANDS", BOLD)];
+        commands.extend(COMMANDS.iter().map(|&command| Line::styled(command, TEXT)));
+
+        let mut setup = vec![Line::styled("SETUP", BOLD)];
+        setup.extend(SETUP_COMMANDS.map(|command| Line::styled(command, TEXT)));
 
         let mut vim = vec![Line::styled("VIM KEYMAP", BOLD)];
         vim.extend(
@@ -242,21 +232,27 @@ impl<'a> Help<'a> {
             ));
         }
 
-        let columns = if width >= 62 {
+        let columns = if width >= 96 {
             let setup_width = 32;
             let keys_width = width - setup_width - 1;
-            info.push(Line::default());
-            info.extend(vim);
+            let mut right = commands;
+            right.push(Line::default());
+            right.extend(setup);
+            right.push(Line::default());
+            right.extend(vim);
             vec![
                 (0, keys_width, wrap_rows(keys, keys_width)),
-                (keys_width + 1, setup_width, wrap_rows(info, setup_width)),
+                (keys_width + 1, setup_width, wrap_rows(right, setup_width)),
             ]
         } else {
-            info.push(Line::default());
-            info.extend(keys);
-            info.push(Line::default());
-            info.extend(vim);
-            vec![(0, width, wrap_rows(info, width))]
+            let mut lines = keys;
+            lines.push(Line::default());
+            lines.extend(commands);
+            lines.push(Line::default());
+            lines.extend(setup);
+            lines.push(Line::default());
+            lines.extend(vim);
+            vec![(0, width, wrap_rows(lines, width))]
         };
         Self { columns }
     }

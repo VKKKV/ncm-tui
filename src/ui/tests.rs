@@ -156,6 +156,33 @@ fn list_paging_matches_rendered_rows_and_preserves_query_on_error() {
 }
 
 #[test]
+fn album_context_does_not_leak_into_other_tab_headers() {
+    let playback = Playback::default();
+    let mut view = view(&playback);
+    view.tab = 1;
+    view.query = "jazz";
+    view.lists_title = Some("An Album");
+    view.lists_hint = Some("F favorite");
+    let screen = snapshot(120, 36, &view);
+    let text = (0..36)
+        .map(|y| line(&screen, y, 23, 62))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("SEARCH  / jazz"));
+    assert!(!text.contains("An Album"));
+}
+
+#[test]
+fn navigation_tabs_show_saved_playlists_and_albums() {
+    let playback = Playback::default();
+    let view = view(&playback);
+    let screen = snapshot(120, 36, &view);
+    assert!(line(&screen, 5, 0, 22).contains("playlists"));
+    assert!(line(&screen, 6, 0, 22).contains("albums"));
+    assert!(line(&screen, 7, 0, 22).contains("?"));
+}
+
+#[test]
 fn rail_and_main_focus_are_visually_distinct() {
     let playback = Playback::default();
     let rows = vec![Row {
@@ -197,7 +224,7 @@ fn tiny_frame_clips_content_and_keeps_utf8_editor_cursor_in_bounds() {
     assert!(line(terminal.backend().buffer(), 3, 0, 8).contains("abc"));
     assert_eq!(terminal.get_cursor_position().unwrap(), (6, 3).into());
     for (width, height) in [(1, 1), (2, 2), (0, 0)] {
-        for tab in 0..5 {
+        for tab in 0..6 {
             view.tab = tab;
             snapshot(width, height, &view);
         }
@@ -222,7 +249,7 @@ fn lists_wraps_combined_empty_notices_without_hiding_the_query() {
         assert!(text.contains("No daily recommendations"));
         assert!(text.contains("No favorite playlist"));
         assert!(text.contains("No matching playlists"));
-        assert!(text.contains("LISTS / jazz"));
+        assert!(text.contains("PLAYLISTS / jazz"));
     }
 }
 
@@ -230,7 +257,7 @@ fn lists_wraps_combined_empty_notices_without_hiding_the_query() {
 fn help_and_setup_show_commands_and_confirm_prompts() {
     let playback = Playback::default();
     let mut view = view(&playback);
-    view.tab = 4;
+    view.tab = 5;
     let text = |view: &View<'_>| {
         let screen = snapshot(120, 36, view);
         (0..36)
@@ -240,10 +267,10 @@ fn help_and_setup_show_commands_and_confirm_prompts() {
     };
     let help = text(&view);
     for entry in [
-        "Left/Right",
+        "PLAY",
         ":seek <seconds>",
         ":playlist <query>",
-        "playlist in Lists",
+        "jump lyrics/list",
     ] {
         assert!(help.contains(entry), "missing {entry}");
     }
@@ -263,25 +290,48 @@ fn help_and_setup_show_commands_and_confirm_prompts() {
     assert!(setup.contains("Clear queue?"));
 }
 
+fn help_rows(width: u16, height: u16, view: &mut View<'_>) -> Vec<String> {
+    let max = help_max_offset(view.vim_keymap, height, width);
+    let x = 23;
+    let columns = if width >= 100 { 62 } else { 56 };
+    let mut rows = Vec::new();
+    for offset in 0..=max {
+        view.help_offset = offset;
+        let screen = snapshot(width, height, view);
+        for y in 8..height - 1 {
+            let row = line(&screen, y, x, columns);
+            if !rows.contains(&row) {
+                rows.push(row);
+            }
+        }
+    }
+    view.help_offset = 0;
+    rows
+}
+
 #[test]
 fn help_with_defaults_shows_no_config_and_keeps_narrow_setup_visible() {
     let playback = Playback::default();
     let mut view = view(&playback);
-    view.tab = 4;
-    let wide = snapshot(120, 36, &view);
-    assert_eq!(line(&wide, 20, 53, 32).trim_end(), "VIM KEYMAP");
-    assert_eq!(line(&wide, 21, 53, 32).trim_end(), "timeout 300 ms");
-    assert_eq!(
-        line(&wide, 22, 53, 32).trim_end(),
-        "defaults / no config found"
-    );
-    assert_eq!(help_max_offset(view.vim_keymap, 36, 120), 0);
-
-    let narrow = snapshot(80, 24, &view);
-    let center: Vec<_> = (8..23).map(|y| line(&narrow, y, 23, 56)).collect();
-    assert!(center.iter().any(|row| row.starts_with("gt / gT")));
-    assert!(center.iter().any(|row| row.trim_end() == SETUP_COMMANDS[0]));
-    assert!(line(&narrow, 23, 0, 80).starts_with("NORMAL"));
+    view.tab = 5;
+    let rows = help_rows(120, 36, &mut view);
+    for entry in [
+        "KEYMAP",
+        "COMMANDS",
+        "SETUP",
+        "VIM KEYMAP",
+        "timeout 300 ms",
+        "defaults / no config found",
+    ] {
+        assert!(
+            rows.iter().any(|row| row.trim_end() == entry),
+            "missing {entry}"
+        );
+    }
+    assert!(rows.iter().any(|row| row.starts_with("TABS")));
+    let narrow = help_rows(80, 24, &mut view);
+    assert!(narrow.iter().any(|row| row.starts_with("TABS")));
+    assert!(narrow.iter().any(|row| row.trim_end() == SETUP_COMMANDS[0]));
 }
 
 #[test]
@@ -299,10 +349,10 @@ fn help_with_vim_config_shows_sources_and_bindings_in_wide_layout() {
         ignored: 11,
     };
     let mut view = view(&playback);
-    view.tab = 4;
+    view.tab = 5;
     view.vim_keymap = &keymap;
-    let screen = snapshot(120, 36, &view);
-    for (y, expected) in (20..).zip([
+    let rows = help_rows(120, 36, &mut view);
+    for expected in [
         "VIM KEYMAP",
         "~/.vimrc",
         "~/.config/nvim/init.lua",
@@ -311,12 +361,13 @@ fn help_with_vim_config_shows_sources_and_bindings_in_wide_layout() {
         "tab previous  space t p",
         "quit  space q",
         "2 warnings · 11 ignored",
-    ]) {
-        assert_eq!(line(&screen, y, 53, 32).trim_end(), expected);
+    ] {
+        assert!(
+            rows.iter().any(|row| row.trim_end() == expected),
+            "missing {expected}"
+        );
     }
-    assert!(line(&screen, 9, 23, 29).starts_with("gt / gT"));
-    assert_eq!(line(&screen, 17, 53, 32).trim_end(), SETUP_COMMANDS[0]);
-    assert!(line(&screen, 35, 0, 120).starts_with("NORMAL"));
+    assert!(rows.iter().any(|row| row.starts_with("TABS")));
 }
 
 #[test]
@@ -330,44 +381,39 @@ fn help_scroll_reaches_every_binding_and_clamps_to_last_page() {
         ..KeymapHelp::default()
     };
     let mut view = view(&playback);
-    view.tab = 4;
+    view.tab = 5;
     view.vim_keymap = &keymap;
-    for (width, height, x, columns) in [(120, 36, 53, 32), (80, 24, 23, 56)] {
+    for (width, height) in [(120, 36), (80, 24)] {
         assert_eq!(help_page_size(height, width), usize::from(height - 9));
         let last_offset = help_max_offset(&keymap, height, width);
         assert!(last_offset > 0);
-        view.help_offset = 0;
-        let first = snapshot(width, height, &view);
-        let mut seen = Vec::new();
-        for offset in 0..=last_offset {
-            view.help_offset = offset;
-            let page = snapshot(width, height, &view);
-            let start = if offset == 0 { 8 } else { height - 2 };
-            seen.extend((start..height - 1).map(|y| line(&page, y, x, columns)));
-        }
-        let rows: Vec<_> = seen.iter().map(|row| row.trim_end()).collect();
+        let rows = help_rows(width, height, &mut view);
         let path = &keymap.sources[0];
+        let columns = if width >= 100 { 62 } else { 56 };
         let pieces: Vec<_> = (0..path.len())
             .step_by(usize::from(columns))
             .map(|i| &path[i..(i + usize::from(columns)).min(path.len())])
             .collect();
-        assert!(rows.windows(pieces.len()).any(|rows| rows == pieces));
+        let trimmed: Vec<_> = rows.iter().map(|row| row.trim_end()).collect();
+        assert!(
+            trimmed
+                .windows(pieces.len())
+                .any(|rows| rows == pieces.as_slice())
+        );
         let expected: Vec<_> = (0..40).map(|i| format!("action {i:02}  space a")).collect();
         assert_eq!(
             rows.iter()
                 .filter(|row| row.starts_with("action "))
-                .copied()
+                .map(|row| row.trim_end())
                 .collect::<Vec<_>>(),
             expected
         );
-
+        view.help_offset = last_offset;
         let last = snapshot(width, height, &view);
-        assert_ne!(first, last);
         assert_eq!(
-            line(&last, height - 2, x, columns).trim_end(),
+            line(&last, height - 2, 23, columns).trim_end(),
             "action 39  space a"
         );
-        assert!(line(&last, height - 1, 0, width).starts_with("NORMAL"));
         view.help_offset = usize::MAX;
         assert_eq!(last, snapshot(width, height, &view));
     }

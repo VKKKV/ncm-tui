@@ -6,14 +6,18 @@ use ratatui::text::{Line, Span};
 use super::theme::{ACCENT, BG, BOLD, MUTED, RED};
 use super::{View, row};
 
-const TABS: [&str; 5] = ["now", "search", "queue", "lists", "help"];
+const TABS: [&str; 6] = ["now", "search", "queue", "playlists", "albums", "help"];
 
 pub(super) fn draw(frame: &mut Frame, area: Rect, view: &View<'_>, horizontal: bool) {
     let mut spans = Vec::new();
     for (index, label) in TABS.into_iter().enumerate() {
         let active = view.tab == index;
         let focused = view.rail_focused && view.rail_selection == index;
-        let number = index + 1;
+        let number = if index == 5 {
+            "?".to_string()
+        } else {
+            (index + 1).to_string()
+        };
         let style = if focused {
             Style::new()
                 .fg(BG)

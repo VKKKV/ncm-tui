@@ -33,6 +33,7 @@ pub enum Request {
     PlayStandalone(Track),
     AlbumTracks(Album),
     FavoriteAlbum(Album),
+    Like(String, bool),
 }
 
 #[derive(Debug, Clone)]

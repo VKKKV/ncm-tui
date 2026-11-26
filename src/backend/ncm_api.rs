@@ -54,6 +54,7 @@ trait MusicApi: Send {
     fn lyrics(&mut self, id: &str) -> Result<Value, Error>;
     fn stream_url(&mut self, id: &str) -> Result<Option<String>, Error>;
     fn subscribe_album(&mut self, id: &str) -> Result<(), Error>;
+    fn set_liked(&mut self, uid: &str, id: &str, liked: bool) -> Result<(), Error>;
 }
 
 struct LiveApi {
@@ -298,6 +299,13 @@ impl MusicApi for LiveApi {
         )
         .map(|_| ())
     }
+    fn set_liked(&mut self, uid: &str, id: &str, liked: bool) -> Result<(), Error> {
+        let query = Query::new()
+            .param("uid", uid)
+            .param("id", id)
+            .param("like", if liked { "true" } else { "false" });
+        self.call(self.client.song_like(&query)).map(|_| ())
+    }
 }
 
 pub struct NcmApi {
@@ -525,6 +533,25 @@ impl Backend for NcmApi {
                 let body = self.api.saved_albums()?;
                 let albums = body.get("data").cloned().unwrap_or(body);
                 json::albums(&albums).map(Reply::Albums)
+            }
+            Like(id, liked) => {
+                let Some(uid) = self.user_id.as_deref() else {
+                    return Err(Error::InvalidRequest("Sign in to like songs".into()));
+                };
+                self.api.set_liked(uid, id, *liked)?;
+                if self.liked_loaded {
+                    if *liked {
+                        self.liked.insert(id.clone());
+                    } else {
+                        self.liked.remove(id);
+                    }
+                } else if let Ok(ids) = self.api.liked_ids(uid) {
+                    // Only mark the set complete after a full refresh. A single
+                    // successful toggle must not make every other song look unliked.
+                    self.liked = ids.into_iter().collect();
+                    self.liked_loaded = true;
+                }
+                Ok(Reply::Ack)
             }
             StartDaily(tracks) => self.start_queue(tracks.clone()).map(|()| Reply::Ack),
             StartPlaylist(list) => {
@@ -876,6 +903,17 @@ mod tests {
             self.subscribed = Some(id.to_owned());
             Ok(())
         }
+
+        fn set_liked(&mut self, _uid: &str, id: &str, liked: bool) -> Result<(), Error> {
+            if liked {
+                if !self.liked.iter().any(|known| known == id) {
+                    self.liked.push(id.to_owned());
+                }
+            } else {
+                self.liked.retain(|known| known != id);
+            }
+            Ok(())
+        }
     }
 
     #[derive(Default)]
@@ -1020,6 +1058,28 @@ mod tests {
             ..Album::default()
         };
         backend.call(&Request::FavoriteAlbum(album)).unwrap();
+    }
+
+    #[test]
+    fn like_without_a_loaded_liked_set_refreshes_the_full_set() {
+        let api = FakeApi {
+            songs: vec![track("1", "one"), track("2", "two")],
+            liked: vec!["1".into(), "2".into()],
+            ..FakeApi::default()
+        };
+        let mut backend = NcmApi::with_parts(Box::new(api), Box::new(FakePlayer::default()));
+        backend.user_id = Some("42".into());
+        backend.call(&Request::Like("2".into(), false)).unwrap();
+        backend
+            .call(&Request::StartDaily(vec![
+                track("1", "one"),
+                track("2", "two"),
+            ]))
+            .unwrap();
+        let Reply::State(state) = backend.call(&Request::State).unwrap() else {
+            panic!("state");
+        };
+        assert_eq!(state.liked, Some(true));
     }
 
     #[test]

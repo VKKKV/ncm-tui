@@ -29,6 +29,7 @@ pub enum Action {
     Clear,
     Refresh,
     Favorites,
+    Like,
     Daily,
     Album,
     Favorite,
@@ -333,6 +334,7 @@ impl Input {
             B::Add => Action::Add,
             B::Refresh => Action::Refresh,
             B::Favorites => Action::Favorites,
+            B::Like => Action::Like,
             B::Daily => Action::Daily,
             B::Album => Action::Album,
             B::Favorite => Action::Favorite,
@@ -371,7 +373,7 @@ mod tests {
         let mut input = Input::default();
         for (code, expected) in [
             (KeyCode::Char('q'), Action::Quit),
-            (KeyCode::Char('?'), Action::Tab(4)),
+            (KeyCode::Char('?'), Action::Tab(5)),
             (KeyCode::Tab, Action::Cycle(1)),
             (KeyCode::BackTab, Action::Cycle(-1)),
             (KeyCode::Char('h'), Action::FocusRail),
@@ -391,7 +393,8 @@ mod tests {
             (KeyCode::Char('u'), Action::Favorites),
             (KeyCode::Char('d'), Action::Daily),
             (KeyCode::Char('A'), Action::Album),
-            (KeyCode::Char('f'), Action::Favorite),
+            (KeyCode::Char('f'), Action::Like),
+            (KeyCode::Char('F'), Action::Favorite),
             (KeyCode::Esc, Action::Back),
         ] {
             assert_eq!(input.key(key(code)), expected, "{code:?}");

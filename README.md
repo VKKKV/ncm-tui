@@ -13,6 +13,7 @@ Node.js，也不需要官方开放平台 API key。
 cargo build --release
 ./target/release/ncm-tui --login
 ./target/release/ncm-tui
+./target/release/ncm-tui --headless   # 无 TUI，见“无头模式”
 ```
 
 `--login` 输出二维码。用网易云音乐 App 扫码后，会话 cookie 写入
@@ -41,16 +42,16 @@ CNMPlayer 配置。
 
 | 键                                              | 动作                                                      |
 | ----------------------------------------------- | --------------------------------------------------------- |
-| `gt` / `gT`、`Tab` / `Shift+Tab`、`1`–`5`       | 循环切换标签，或直接跳到标签                              |
+| `gt` / `gT`、`Tab` / `Shift+Tab`、`1`–`5`、`?` | 循环切换标签、直接跳到 1–5、`?` 打开帮助                  |
 | `h` / `l`、`j` / `k`、`Enter`                   | 聚焦左栏/主区、移动选择、打开或播放                       |
 | `g` / `G`、`Ctrl+u` / `Ctrl+d`                  | 首行/末行、半页上/下                                      |
-| `/`、`:`、`Esc`                                 | 搜索、命令行、取消                                        |
+| `/`、`:`、`Esc`                                 | 跳转当前中间内容、命令行、取消                            |
 | `Space`、`[` / `]`、`+` / `-`、`Left` / `Right` | 播放/暂停、上一首/下一首、音量、前进/后退 5 秒            |
 | `i` / `a`                                       | 进入 `MUSIC` 控制模式                                     |
 | `h` / `l`、`j` / `k`、方向键（`MUSIC`）         | 上一首/下一首、音量下/上；`H` / `L` 后退/前进；`Esc` 退出 |
 | `Ctrl+a`、`x`、`y` / `Enter`、`n` / `Esc`       | 追加歌曲、请求清空队列、确认或取消                        |
-| `d`、`u`                                        | 在列表页刷新日推、收藏                                    |
-| `A`、`f`、`Esc`                                 | 打开当前歌曲专辑、收藏打开的专辑、离开专辑视图            |
+| `d`、`u`                                        | 在歌单页刷新日推、收藏                                    |
+| `A`、`f`、`F`、`Esc`                            | 打开专辑、喜欢当前歌曲、收藏打开的专辑、离开专辑视图      |
 | `r`、`?`、`q`                                   | 刷新、帮助、退出                                          |
 
 `g` 会等待一个序列超时，以区分 `gt`/`gT` 与首行跳转。以 `1`–`5` 开头的行数
@@ -60,16 +61,79 @@ CNMPlayer 配置。
 `l`/`Right` 切换上一首/下一首，`j`/`Down`、`k`/`Up` 调整音量，`Space` 切换
 播放，`H`/`L` 前后 5 秒。普通模式追加歌曲使用 `Ctrl+a`。
 
-在列表页，`/` 搜索歌单；其他位置搜索歌曲。`Enter` 播放可用歌曲或打开歌单。
-灰显歌曲不可播放。
+`/` 是当前中间栏的跳转工具：在队列、收藏歌单、收藏专辑中按标题/详情定位并移动
+选择；在 Now 页搜索歌词并跳转到对应时间。歌曲搜索只走左侧导航的 Search 页（`2`），不会因为
+在其他页面按 `/` 而发起歌曲搜索。`Enter` 播放可用歌曲或打开歌单，灰显歌曲不可
+播放。
 
-`A` 把当前歌曲所在专辑打开为歌曲列表；专辑视图使用右侧专辑封面，`f` 收藏打开的
-专辑，`Esc` 回到收藏列表。`:album` 与 `A` 相同。播放状态缺少专辑 ID 时，后端
-先通过 cloudsearch 专辑查询解析，再请求专辑曲目。
+`A` 把当前歌曲所在专辑打开为歌曲列表；专辑视图使用右侧专辑封面，`F` 收藏打开
+的专辑，`Esc` 回到收藏专辑。`:album` 与 `A` 相同。在收藏专辑页按 `A` 也会打开
+选中的专辑。播放状态缺少专辑 ID 时，后端先通过 cloudsearch 专辑查询解析，再请求
+专辑曲目。
 
-命令包括 `:q`、`:tab <1–5>`、`:play`、`:pause`、`:next`、`:prev`、
+当前歌曲的爱心用 `f` 切换；已喜欢为红色 `♥`，未喜欢为灰色 `♡`。写入失败时恢复
+原状态并显示错误。命令包括 `:q`、`:tab <1–6>`、`:play`、`:pause`、`:next`、`:prev`、
 `:vol <0–100>`、`:seek <秒>`、`:search <查询>`、`:playlist <查询>`、
 `:daily`、`:liked`、`:library`、`:album`、`:login`、`:setup`、`:refresh`。
+
+## 无头模式
+
+不启动 TUI，启动一个独立的后端、队列和 mpv 进程，通过本地 Unix socket 接受 CLI
+控制。它不能接管正在运行的 TUI；两者是独立实例。适合状态栏、热键脚本、cron 或
+远程 SSH 会话。headless 不会自动开始日推，需显式执行 `ctl daily`。
+
+```sh
+# 终端 1：启动无头 daemon，进程保持运行
+ncm-tui --headless
+
+# 终端 2：控制
+ncm-tui ctl status
+ncm-tui ctl daily
+ncm-tui ctl search "关键词"
+ncm-tui ctl list
+ncm-tui ctl select 0
+ncm-tui ctl open
+ncm-tui ctl quit
+```
+
+`--daemon` 是 `--headless` 的别名。`ctl` 每次连接只发送一条命令，并输出一行 JSON；
+daemon 返回失败时输出 `{"ok":false,"error":"..."}` 并返回非 0，socket 无法连接时
+输出普通错误文本。常用命令：
+
+| 命令 | 作用 |
+| --- | --- |
+| `status` | 当前歌曲、播放状态、进度、音量、爱心、队列位置 |
+| `list` | 当前页面的行（歌曲、歌单或专辑） |
+| `play` / `pause` / `toggle` | 播放、暂停、切换 |
+| `next` / `prev` | 下一首、上一首 |
+| `volume <0-100>` / `seek <秒>` | 设置音量、跳转进度 |
+| `like` | 切换当前歌曲爱心 |
+| `add` / `clear` | 添加选中项到队列 / 清空队列 |
+| `search <查询>` | 搜索歌曲并列出结果；结果可能仍在加载，查看 `pending` |
+| `playlist <查询>` | 搜索歌单并列出结果 |
+| `daily` / `liked` | 开始日推 / 喜欢的音乐 |
+| `library` | 同 `playlists`，切换并列出页面 |
+| `queue` / `playlists` / `albums` / `now` | 切换并列出页面 |
+| `tab <1-6>` | 切换到指定页面 |
+| `select <从 0 开始的序号>` | 选择当前页面的行 |
+| `open` / `enter` | 播放选中的歌曲、歌单或整张专辑 |
+| `up` / `down` / `first` / `last` | 移动选择 |
+| `quit` | 停止 daemon 并清理 socket |
+
+例如搜索后播放第一首：
+
+```sh
+ncm-tui ctl search "artist title"
+ncm-tui ctl select 0
+ncm-tui ctl open
+```
+
+`socket` 默认位于 `$XDG_RUNTIME_DIR/ncm-tui.sock`；没有 runtime 目录时退回
+`$XDG_STATE_HOME/ncm-tui/ncm-tui.sock`（再退回 `~/.local/state/ncm-tui/`）。可用
+`NCM_TUI_SOCKET` 指定其他路径；cron 等没有 `XDG_RUNTIME_DIR` 的环境应显式设置它
+和 daemon 保持一致。socket 和新建的直接父目录权限分别为 `0600`/`0700`，只监听
+本机 Unix socket，不开放网络端口。`ctl` 不会自动启动 daemon，需要先运行
+`--headless`；同一 socket 只允许一个 daemon。
 
 ## 播放规则
 
@@ -106,15 +170,17 @@ ncm-api
  1 now            NOW PLAYING                         ALBUM
  2 search         ♥ 晴天                              ┌──────────┐
  3 queue            周杰伦 · 叶惠美                    │  cover   │
- 4 lists                                              └──────────┘
- 5 help             ━━━━━━━━━━━╸────────────  1:24     PLAYLIST
-                    lyrics line                         ┌──────────┐
+ 4 playlists                                          └──────────┘
+ 5 albums           ━━━━━━━━━━━╸────────────  1:24     PLAYLIST
+ ? help             lyrics line                         ┌──────────┐
                     next lyric line                     │  cover   │
-NORMAL  · playing  03/12  1:24/4:27  100%  ? help
+NORMAL  · playing  03/12  1:24/4:27  100%  FOCUS main  ? help
 ```
 
 - 顶栏只显示后端状态，不再放快捷键提示。
-- 左栏 22 格：垂直标签、左侧编号、标签红/灰状态；不画尾线。
+- 左栏 22 格：垂直标签、左侧编号、标签红/灰状态；不画尾线。标签为 Now、Search、
+  Queue、Playlists、Albums，`?` 打开 Help。Playlists 包含日推、喜欢的音乐、收藏
+  歌单与显式 `:playlist` 搜索；Albums 包含收藏专辑和专辑曲目视图。
 - 中间为主区：`NOW PLAYING` 小标签、歌曲标题、歌手 · 专辑、细进度线、歌词；
   搜索/队列/列表/帮助替换下半区，头部仍保留当前歌曲上下文。
 - 右侧 34 格：`ALBUM` 和 `PLAYLIST` 两块封面，尺寸相等。封面优先使用终端图像
@@ -230,10 +296,10 @@ map("n", "<leader>q", "<cmd>q<cr>", { desc = "Quit" })
 | `<C-u>`                                       | 上翻半页               |
 | `gt`、`:tabnext`、`:tabn`、`<cmd>tabnext<cr>` | 下一标签               |
 | `gT`、`:tabprevious`、`:tabp`、`:tabprev`     | 上一标签               |
-| `:tabnext N`、`:tabn N`、`Ngt`                | 跳到第 N 个标签（1–5） |
+| `:tabnext N`、`:tabn N`、`Ngt`                | 跳到第 N 个标签（1–6） |
 | `:wincmd h`、`<C-w>h`                         | 聚焦左栏               |
 | `:wincmd l`、`<C-w>l`                         | 聚焦主区               |
-| `/`                                           | 打开搜索               |
+| `/`                                           | 跳转当前中间列表       |
 | `:`                                           | 打开命令行             |
 | `:q`、`:quit`、`:qa`、`:qall`、`<cmd>q<cr>`   | 退出                   |
 | `?`                                           | 帮助                   |
@@ -306,7 +372,7 @@ socket 和 reader。`User` 会话探测只在确认未登录（`AuthRequired`、
 `Invalid parameter`，不能作为唯一路径。播放地址按需解析，不预解析整个队列。
 
 后端映射：`cloudsearch` 搜索歌曲/歌单/专辑，`recommend_songs` 取日推，
-`likelist` + `song_detail` 取喜欢歌曲，`user_playlist` 取收藏歌单，
+`likelist` + `song_detail` 取喜欢歌曲，`song_like` 写入爱心，`user_playlist` 取收藏歌单，
 `album_sublist`/`album_sub` 取收藏专辑与收藏操作，`playlist_track_all` 取歌单
 曲目，`album` 取专辑曲目，`lyric` 取歌词，`song_url` 取播放地址。响应通过共享
 的容错归一化器解析，兼容 `name`/`title`/`songName`、`artists`、`albumName`、

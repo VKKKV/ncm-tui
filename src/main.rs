@@ -4,6 +4,7 @@ mod app;
 mod backend;
 mod cover;
 mod daily;
+mod headless;
 mod input;
 mod keymap;
 mod model;
@@ -28,14 +29,20 @@ use crossterm::{
 use ratatui::{Terminal, backend::CrosstermBackend};
 use ratatui_image::picker::{Picker, ProtocolType};
 
-const USAGE: &str = "Usage: ncm-tui [--login] [--import-session <path>]\n\
+const USAGE: &str = "Usage: ncm-tui [--login] [--import-session <path>] [--headless]\n\
+       ncm-tui ctl <command>\n\
     --login                  scan a NetEase QR code and save the session cookie.\n\
-    --import-session <path>  import a CNMPlayer TOML session or a plain cookie file.";
+    --import-session <path>  import a CNMPlayer TOML session or a plain cookie file.\n\
+    --headless, --daemon     run without a TUI and listen on the control socket.\n\
+    ctl <command>            control a running headless instance and print JSON.\n\
+    ctl help                 list headless commands.";
 
 #[derive(Default)]
 struct Args {
     login: bool,
     import_session: Option<OsString>,
+    headless: bool,
+    ctl: Option<Vec<String>>,
 }
 
 impl Args {
@@ -45,6 +52,19 @@ impl Args {
         while let Some(arg) = args.next() {
             match arg.to_str() {
                 Some("--login") => options.login = true,
+                Some("--headless" | "--daemon") => options.headless = true,
+                Some("ctl") => {
+                    let command: Vec<String> =
+                        args.map(|arg| arg.to_string_lossy().into_owned()).collect();
+                    if command.is_empty() {
+                        return Err("ctl needs a command".into());
+                    }
+                    if command.iter().any(|arg| arg.contains(['\n', '\r'])) {
+                        return Err("ctl commands must not contain newlines".into());
+                    }
+                    options.ctl = Some(command);
+                    break;
+                }
                 Some("--import-session") => {
                     options.import_session = Some(
                         args.next()
@@ -174,6 +194,27 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     };
+    if let Some(command) = options.ctl {
+        let command = command.join(" ");
+        return match headless::client(&command) {
+            Ok((response, ok)) => {
+                println!("{response}");
+                if ok {
+                    std::process::ExitCode::SUCCESS
+                } else {
+                    std::process::ExitCode::FAILURE
+                }
+            }
+            Err(error) => {
+                eprintln!("ncm-tui ctl: {error}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    if options.headless && options.login {
+        eprintln!("ncm-tui: --headless and --login cannot be combined");
+        return std::process::ExitCode::from(2);
+    }
     if let Some(path) = options.import_session {
         return match backend::ncm_api::import_session(Path::new(&path)) {
             Ok(()) => {
@@ -202,6 +243,23 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
+    if options.headless {
+        let mut app = match App::new(backend, keymap::Keymap::default()) {
+            Ok(app) => app,
+            Err(error) => {
+                eprintln!("ncm-tui: {error}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        app.disable_daily_autoplay();
+        return match headless::run(app) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("ncm-tui headless: {error}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     let read_path = |name| {
         env::var_os(name)
             .filter(|path| !path.is_empty())

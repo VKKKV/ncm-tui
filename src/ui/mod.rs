@@ -168,19 +168,19 @@ pub fn draw(frame: &mut Frame, view: &View<'_>) {
     cover::sidebar(frame, screen.covers, view);
     status::bottom(frame, screen.bottom, view);
 
-    if view.show_setup || (view.tab != 4 && matches!(view.status, BackendStatus::Setup(_))) {
+    if view.show_setup || (view.tab != 5 && matches!(view.status, BackendStatus::Setup(_))) {
         lists::setup(frame, screen.center, view);
         return;
     }
-    let (context, content, cover_height) = if view.tab == 4 {
+    let (context, content, cover_height) = if view.tab == 5 {
         screen.help_sections()
     } else {
-        center_sections(screen.center, area.width < WIDE, matches!(view.tab, 1..=3))
+        center_sections(screen.center, area.width < WIDE, matches!(view.tab, 1..=4))
     };
     now::header(frame, context, view, cover_height);
     match view.tab {
         0 => now::body(frame, content, view),
-        4 => lists::help(frame, content, view),
+        5 => lists::help(frame, content, view),
         _ => lists::draw(frame, content, view),
     }
 }
