@@ -549,8 +549,8 @@ fn conditional_playlist_panel_and_playlists_playing_markers() {
     view.playlist_art = None;
     let no_art = snapshot(120, 36, &view);
     assert!(!(0..36).any(|y| line(&no_art, y, 86, 34).contains("PLAYLIST")));
-    assert!(line(&no_art, 10, 23, 62).contains("▸ Daily Track"));
-    assert!(line(&no_art, 11, 23, 62).contains("▌▸ Saved Playlist"));
+    assert!(line(&no_art, 10, 23, 62).contains("▶ Daily Track"));
+    assert!(line(&no_art, 11, 23, 62).contains("▌▶ Saved Playlist"));
 
     // Art without title -> PLAYLIST hidden.
     view.playlist_title = None;
@@ -685,7 +685,7 @@ fn queue_current_marker_keeps_fixed_title_and_detail_columns() {
                     " "
                 };
                 let expected_state = if idx == 1 {
-                    "▸"
+                    "▶"
                 } else if idx == 2 {
                     "×"
                 } else {

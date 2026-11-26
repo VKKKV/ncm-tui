@@ -91,10 +91,8 @@ pub(super) fn rows(frame: &mut Frame, area: Rect, view: &View<'_>, empty: &str) 
         }
         let marker = if focused { "▌" } else { " " };
         let marker_style = if focused { RED } else { style };
-        // Use U+25B8 (EAW=N, non-emoji) instead of U+25B6 so terminals never render
-        // the current-track cue as 2 cells wide and shift the rest of the row right.
         let state = if item.current {
-            "▸"
+            "▶"
         } else if !item.playable {
             "×"
         } else {
