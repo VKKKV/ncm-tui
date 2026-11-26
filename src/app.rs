@@ -193,6 +193,8 @@ impl Drop for ArtSlot {
     }
 }
 
+pub type BackendFactory = Box<dyn FnMut() -> Result<Box<dyn Backend>, Error>>;
+
 pub struct App {
     tab: usize,
     rail: usize,
@@ -247,31 +249,54 @@ pub struct App {
     send: Option<mpsc::Sender<Work>>,
     recv: mpsc::Receiver<BackendReply>,
     worker_done: Arc<(Mutex<bool>, Condvar)>,
+    worker: Option<thread::JoinHandle<()>>,
+    factory: Option<BackendFactory>,
     next_poll: Instant,
 }
 
+type WorkerParts = (
+    mpsc::Sender<Work>,
+    mpsc::Receiver<BackendReply>,
+    Arc<(Mutex<bool>, Condvar)>,
+    thread::JoinHandle<()>,
+);
+
+fn spawn_worker(mut backend: Box<dyn Backend>) -> io::Result<WorkerParts> {
+    let (send, requests) = mpsc::channel::<Work>();
+    let (answers, recv) = mpsc::channel();
+    let worker_done = Arc::new((Mutex::new(false), Condvar::new()));
+    let done = Arc::clone(&worker_done);
+    let worker = thread::Builder::new()
+        .name("ncm-api".into())
+        .spawn(move || {
+            while let Ok(work) = requests.recv() {
+                let result = backend.call(&work.request);
+                if answers.send((work, result)).is_err() {
+                    break;
+                }
+            }
+            drop(backend);
+            let (lock, cvar) = &*done;
+            if let Ok(mut finished) = lock.lock() {
+                *finished = true;
+            }
+            cvar.notify_all();
+        })?;
+    Ok((send, recv, worker_done, worker))
+}
+
 impl App {
-    pub fn new(mut backend: Box<dyn Backend>, keymap: Keymap) -> io::Result<Self> {
-        let (send, requests) = mpsc::channel::<Work>();
-        let (answers, recv) = mpsc::channel();
-        let worker_done = Arc::new((Mutex::new(false), Condvar::new()));
-        let done = Arc::clone(&worker_done);
-        thread::Builder::new()
-            .name("ncm-api".into())
-            .spawn(move || {
-                while let Ok(work) = requests.recv() {
-                    let result = backend.call(&work.request);
-                    if answers.send((work, result)).is_err() {
-                        break;
-                    }
-                }
-                drop(backend);
-                let (lock, cvar) = &*done;
-                if let Ok(mut finished) = lock.lock() {
-                    *finished = true;
-                }
-                cvar.notify_all();
-            })?;
+    #[cfg(test)]
+    pub fn new(backend: Box<dyn Backend>, keymap: Keymap) -> io::Result<Self> {
+        Self::with_factory(backend, None, keymap)
+    }
+
+    pub fn with_factory(
+        backend: Box<dyn Backend>,
+        factory: Option<BackendFactory>,
+        keymap: Keymap,
+    ) -> io::Result<Self> {
+        let (send, recv, worker_done, worker) = spawn_worker(backend)?;
         let now = Instant::now();
         let mut app = Self {
             tab: 0,
@@ -327,6 +352,8 @@ impl App {
             send: Some(send),
             recv,
             worker_done,
+            worker: Some(worker),
+            factory,
             next_poll: now + POLL,
         };
         app.enqueue(Request::Probe, 0);
@@ -427,12 +454,7 @@ impl App {
             }
             Err(mpsc::TryRecvError::Disconnected) => {
                 if self.in_flight || self.send.is_some() {
-                    self.in_flight = false;
-                    self.in_flight_toggle = false;
-                    self.desired_paused = None;
-                    self.send = None;
-                    self.jobs.clear();
-                    self.status = BackendStatus::Error("Backend worker disconnected".into());
+                    self.disconnect_worker();
                     dirty = true;
                 }
             }
@@ -464,12 +486,8 @@ impl App {
                     self.in_flight = true;
                     self.in_flight_toggle = is_toggle;
                 } else {
-                    self.in_flight_toggle = false;
-                    self.desired_paused = None;
-                    self.send = None;
-                    self.jobs.clear();
                     self.next_poll = now + POLL;
-                    self.status = BackendStatus::Error("Backend worker disconnected".into());
+                    self.disconnect_worker();
                 }
                 dirty = true;
             }
@@ -551,7 +569,78 @@ impl App {
         self.update_rows();
     }
 
+    fn worker_stopped_message(&self) -> &'static str {
+        if self.factory.is_some() {
+            "Backend worker stopped — press r to restart or q to quit"
+        } else {
+            "Backend worker stopped (fatal) — press q to quit"
+        }
+    }
+
+    fn disconnect_worker(&mut self) {
+        self.in_flight = false;
+        self.in_flight_toggle = false;
+        self.desired_paused = None;
+        self.send = None;
+        self.jobs.clear();
+        self.probed = false;
+        if let Some(worker) = self.worker.take()
+            && worker.is_finished()
+        {
+            let _ = worker.join();
+        }
+        let message = self.worker_stopped_message();
+        self.status = BackendStatus::Error(message.into());
+        self.message = Some(message.into());
+    }
+
+    fn restart_worker(&mut self) -> bool {
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+        let Some(factory) = self.factory.as_mut() else {
+            let message = self.worker_stopped_message();
+            self.status = BackendStatus::Error(message.into());
+            self.message = Some(message.into());
+            return false;
+        };
+        let backend = match factory() {
+            Ok(backend) => backend,
+            Err(error) => {
+                let message = format!("Backend restart failed: {error}");
+                self.status = BackendStatus::Error(message.clone());
+                self.message = Some(message);
+                return false;
+            }
+        };
+        match spawn_worker(backend) {
+            Ok((send, recv, worker_done, worker)) => {
+                self.send = Some(send);
+                self.recv = recv;
+                self.worker_done = worker_done;
+                self.worker = Some(worker);
+                self.in_flight = false;
+                self.in_flight_toggle = false;
+                self.desired_paused = None;
+                self.probed = false;
+                self.status = BackendStatus::Checking;
+                self.message = Some("Restarting backend worker…".into());
+                true
+            }
+            Err(error) => {
+                let message = format!("Backend restart failed: {error}");
+                self.status = BackendStatus::Error(message.clone());
+                self.message = Some(message);
+                false
+            }
+        }
+    }
+
     fn enqueue(&mut self, request: Request, generation: u64) -> bool {
+        if self.send.is_none() {
+            self.message = Some(self.worker_stopped_message().into());
+            return false;
+        }
         match &request {
             Request::FavoriteAlbum(album) => {
                 self.jobs.retain(|job| {
@@ -2453,6 +2542,9 @@ impl App {
     }
 
     fn refresh(&mut self) {
+        if self.send.is_none() && !self.restart_worker() {
+            return;
+        }
         if !self.probed
             || matches!(
                 self.status,
@@ -4410,5 +4502,71 @@ mod tests {
         );
         assert_eq!(app.selected[QUEUE], 0);
         assert_eq!(app.message.as_deref(), Some("Move failed"));
+    }
+
+    #[test]
+    fn panicked_worker_reports_fatal_without_factory_and_recovers_on_refresh_with_factory() {
+        struct PanicOnSearchBackend;
+        impl Backend for PanicOnSearchBackend {
+            fn call(&mut self, request: &Request) -> Result<Reply, Error> {
+                match request {
+                    Request::Probe => Ok(Reply::Status(BackendStatus::Ready)),
+                    Request::Search(_) => panic!("simulated worker panic"),
+                    _ => Ok(Reply::Ack),
+                }
+            }
+        }
+
+        // Without factory: enters fatal error state and refuses to swallow new jobs.
+        let mut fatal = App::new(Box::new(PanicOnSearchBackend), Keymap::default()).unwrap();
+        fatal.search("trigger".into(), false);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && fatal.send.is_some() {
+            fatal.tick(Instant::now());
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(fatal.send.is_none());
+        assert!(matches!(&fatal.status, BackendStatus::Error(msg) if msg.contains("fatal")));
+        fatal.action(Action::Refresh);
+        assert!(fatal.jobs.is_empty());
+        assert!(matches!(
+            fatal.message.as_deref(),
+            Some(msg) if msg.contains("fatal")
+        ));
+
+        // With factory: refresh respawns worker and recovers to Ready.
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let make_backend = {
+            let attempts = Arc::clone(&attempts);
+            move || -> Result<Box<dyn Backend>, Error> {
+                let n = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if n == 0 {
+                    Ok(Box::new(PanicOnSearchBackend))
+                } else {
+                    Ok(Box::new(TestBackend))
+                }
+            }
+        };
+        let factory = make_backend;
+        let initial = factory().unwrap();
+        let mut app =
+            App::with_factory(initial, Some(Box::new(factory)), Keymap::default()).unwrap();
+        app.search("trigger".into(), false);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && app.send.is_some() {
+            app.tick(Instant::now());
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.send.is_none());
+        assert!(matches!(&app.status, BackendStatus::Error(msg) if msg.contains("restart")));
+
+        app.action(Action::Refresh);
+        assert!(app.send.is_some());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && !matches!(app.status, BackendStatus::Ready) {
+            app.tick(Instant::now());
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(matches!(app.status, BackendStatus::Ready));
     }
 }

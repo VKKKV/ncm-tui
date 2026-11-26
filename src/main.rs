@@ -243,8 +243,10 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
+    let factory: crate::app::BackendFactory =
+        Box::new(|| NcmApi::new().map(|api| Box::new(api) as Box<dyn Backend>));
     if options.headless {
-        let mut app = match App::new(backend, keymap::Keymap::default()) {
+        let mut app = match App::with_factory(backend, Some(factory), keymap::Keymap::default()) {
             Ok(app) => app,
             Err(error) => {
                 eprintln!("ncm-tui: {error}");
@@ -274,7 +276,7 @@ fn main() -> std::process::ExitCode {
         let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
         let picker = image_picker();
         screen.clear_images = picker.protocol_type() == ProtocolType::Kitty;
-        let mut app = App::new(backend, keymap)?;
+        let mut app = App::with_factory(backend, Some(factory), keymap)?;
         app.set_image_picker(picker);
         run(&mut terminal, app)
     })();
