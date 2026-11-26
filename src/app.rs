@@ -503,7 +503,10 @@ impl App {
     }
 
     pub fn key(&mut self, key: KeyEvent) {
-        if self.tab == HELP && key.code == KeyCode::Char('q') && key.modifiers == KeyModifiers::NONE
+        if self.tab == HELP
+            && self.input.editor().is_none()
+            && key.code == KeyCode::Char('q')
+            && key.modifiers == KeyModifiers::NONE
         {
             self.action(Action::Back);
             return;
