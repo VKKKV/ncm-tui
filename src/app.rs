@@ -1484,13 +1484,23 @@ impl App {
     }
 
     fn playlist_entry(&self, index: usize) -> Option<ListEntry> {
+        let order: [(usize, fn(usize) -> ListEntry); 4] = if self.playlist_query.is_empty() {
+            [
+                (self.daily.len(), ListEntry::Daily),
+                (self.favorites.len(), ListEntry::Favorite),
+                (self.saved_playlists.len(), ListEntry::SavedPlaylist),
+                (self.playlists.len(), ListEntry::SearchPlaylist),
+            ]
+        } else {
+            [
+                (self.playlists.len(), ListEntry::SearchPlaylist),
+                (self.daily.len(), ListEntry::Daily),
+                (self.favorites.len(), ListEntry::Favorite),
+                (self.saved_playlists.len(), ListEntry::SavedPlaylist),
+            ]
+        };
         let mut start = 0;
-        for (len, entry) in [
-            (self.daily.len(), ListEntry::Daily as fn(usize) -> _),
-            (self.favorites.len(), ListEntry::Favorite),
-            (self.saved_playlists.len(), ListEntry::SavedPlaylist),
-            (self.playlists.len(), ListEntry::SearchPlaylist),
-        ] {
+        for (len, entry) in order {
             if index < start + len {
                 return Some(entry(index - start));
             }
