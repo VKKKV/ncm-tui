@@ -6,11 +6,6 @@ use std::{
 
 use chrono::Local;
 
-/// Tracks whether the daily recommendation has already been force-started today.
-///
-/// This is runtime state under `$XDG_STATE_HOME/ncm-tui`, not a user-editable
-/// settings file. If it cannot be written, playback still proceeds and the next
-/// launch retries the daily start.
 #[derive(Debug, Clone)]
 pub struct DailyGate {
     path: PathBuf,
@@ -83,66 +78,4 @@ fn state_file() -> PathBuf {
         })
         .unwrap_or_else(|| env::temp_dir().join("ncm-tui-state"));
     base.join("ncm-tui/last-daily")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new() -> Self {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let path = env::temp_dir().join(format!(
-                "ncm-daily-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs::create_dir(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[test]
-    fn arms_once_per_calendar_day_and_recovers_from_bad_markers() {
-        let dir = TempDir::new();
-        let path = dir.0.join("nested/last-daily");
-        let mut gate = DailyGate::at(path.clone(), "2026-11-25".into());
-        assert!(gate.should_play());
-        gate.mark().unwrap();
-        assert!(!DailyGate::at(path.clone(), "2026-11-25".into()).should_play());
-        assert!(DailyGate::at(path.clone(), "2026-11-26".into()).should_play());
-
-        fs::write(&path, "not-a-date\n").unwrap();
-        assert!(DailyGate::at(path, "2026-11-26".into()).should_play());
-    }
-
-    #[test]
-    fn mark_cleans_up_temporary_file_when_rename_fails() {
-        let dir = TempDir::new();
-        let target_dir = dir.0.join("existing-dir");
-        fs::create_dir(&target_dir).unwrap();
-        let mut gate = DailyGate::at(target_dir, "2026-11-26".into());
-        assert!(gate.mark().is_err());
-        let leftover: Vec<_> = fs::read_dir(&dir.0)
-            .unwrap()
-            .filter_map(|entry| entry.ok())
-            .filter(|entry| {
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(".last-daily.")
-            })
-            .collect();
-        assert!(leftover.is_empty());
-        assert!(gate.should_play());
-    }
 }

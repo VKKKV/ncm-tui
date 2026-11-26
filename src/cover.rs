@@ -39,9 +39,6 @@ impl Art {
             .0
     }
 
-    /// Render the cover using the terminal's graphic protocol. Returns false when
-    /// the terminal has no graphics protocol or encoding failed, so the caller
-    /// can use its half-block fallback.
     pub(crate) fn render(&self, frame: &mut Frame, area: Rect, picker: Option<&Picker>) -> bool {
         let Some(picker) = picker else {
             return false;
@@ -82,7 +79,6 @@ impl Art {
     }
 }
 
-/// Fetches and decodes cover art. Call from the cover worker, never from the render loop.
 pub fn fetch(url: &str) -> Result<Art, Box<dyn Error + Send + Sync>> {
     let url = Url::parse(url)?;
     if !matches!(url.scheme(), "http" | "https") {
@@ -93,7 +89,7 @@ pub fn fetch(url: &str) -> Result<Art, Box<dyn Error + Send + Sync>> {
         .timeout(TIMEOUT)
         .redirect(Policy::limited(3))
         .build()?;
-    // The request deadline also applies to the async body behind the blocking reader.
+
     let response = client
         .get(url)
         .timeout(TIMEOUT)
@@ -132,43 +128,4 @@ fn decode(bytes: &[u8]) -> Result<Art, Box<dyn Error + Send + Sync>> {
         thumbnail,
         rendered: Mutex::new(None),
     })
-}
-
-#[cfg(test)]
-pub(crate) fn test_art(rgb: [u8; 3]) -> Art {
-    let image = DynamicImage::ImageRgb8(RgbImage::from_pixel(ART_SIZE, ART_SIZE, image::Rgb(rgb)));
-    let thumbnail = image.to_rgb8();
-    Art {
-        image,
-        thumbnail,
-        rendered: Mutex::new(None),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
-
-    fn png(width: u32) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        PngEncoder::new(&mut bytes)
-            .write_image(
-                &[200, 100, 50].repeat(width as usize),
-                width,
-                1,
-                ExtendedColorType::Rgb8,
-            )
-            .unwrap();
-        bytes
-    }
-
-    #[test]
-    fn decodes_thumbnail_and_rejects_invalid_or_oversized_input() {
-        let art = decode(&png(2)).unwrap();
-        assert_eq!(art.sample(25, 25, 26, 26), [200, 100, 50]);
-        assert!(decode(&png(3000)).is_ok());
-        assert!(decode(&png(MAX_DIMENSION + 1)).is_err());
-        assert!(decode(b"not an image").is_err());
-    }
 }

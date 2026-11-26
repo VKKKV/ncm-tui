@@ -400,7 +400,7 @@ socket 和 reader。`User` 会话探测只在确认未登录（`AuthRequired`、
 
 `mpv` 通过 JSON IPC socket 控制，启动参数为 `--no-video`、`--audio-display=no`、
 `--load-scripts=no`、`--force-window=no`，避免用户的 mpv 可视化脚本另开窗口。
-`mpv` 缺失时保留 UI，并显示 setup 错误；测试可用 `NCM_TUI_MPV_AO=null` 避免
+`mpv` 缺失时保留 UI，并显示 setup 错误；手工验证可用 `NCM_TUI_MPV_AO=null` 避免
 声音。
 
 ## 开发
@@ -408,13 +408,12 @@ socket 和 reader。`User` 会话探测只在确认未登录（`AuthRequired`、
 ```sh
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test
 cargo build --release
 ```
 
-`cargo test` 覆盖 JSON 归一化、Vim/Lua 解析、键序列匹配、布局快照、状态机、
-子进程清理和封面解码。项目只保留运行所需的 Rust 源码与 Cargo 文件。
+项目不写测试，也不写代码内注释；验证使用上述构建检查加手工运行。项目只保留
+运行所需的 Rust 源码与 Cargo 文件。
 
-当前边界：不实现音频解码/输出，不做 Web UI、Electron、MPRIS，也不封装官方 KYC/CLI 工具；开发与测试不写真实 `$HOME`；非官方接口变化时可能需要调整适配层。
+当前边界：不实现音频解码/输出，不做 Web UI、Electron、MPRIS，也不封装官方 KYC/CLI 工具；开发与手工验证不写真实 `$HOME`；非官方接口变化时可能需要调整适配层。
 
 安全边界：本 crate 使用 `#![forbid(unsafe_code)]`，生产代码没有 `unsafe`，也没有把 `unwrap`/`expect` 留在运行路径；依赖树（`std`、`tokio`、`ratatui`、`reqwest` 等）自身可能包含 `unsafe`，那部分不由本 crate 控制。

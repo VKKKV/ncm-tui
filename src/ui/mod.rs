@@ -58,7 +58,7 @@ pub struct Row {
 }
 
 const WIDE: u16 = 100;
-// Keep at least 42 center columns alongside the 22-column rail and 20-column compact cover.
+
 const COMPACT: u16 = 86;
 const HORIZONTAL: u16 = 80;
 const WIDE_COVER: u16 = 34;
@@ -129,7 +129,6 @@ fn center_sections(area: Rect, inline_cover: bool, list: bool) -> (Rect, Rect, u
     (context, content, cover)
 }
 
-/// Number of visible result rows on a list tab.
 pub fn page_size(height: u16, width: u16) -> usize {
     if width == 0 {
         return 0;
@@ -139,7 +138,6 @@ pub fn page_size(height: u16, width: u16) -> usize {
     usize::from(body.height.saturating_sub(1))
 }
 
-/// Last scroll offset for the Help body at the current terminal size.
 pub(crate) fn help_max_offset(help: &KeymapHelp, height: u16, width: u16) -> usize {
     let screen = Screen::new(Rect::new(0, 0, width, height));
     if screen.center.is_empty() {
@@ -148,7 +146,6 @@ pub(crate) fn help_max_offset(help: &KeymapHelp, height: u16, width: u16) -> usi
     lists::Help::new(help, screen.center.width).max_offset(screen.center.height)
 }
 
-/// Number of visible text rows on the Help tab.
 pub(crate) fn help_page_size(height: u16, width: u16) -> usize {
     let screen = Screen::new(Rect::new(0, 0, width, height));
     usize::from(screen.center.height)
@@ -230,6 +227,3 @@ fn row(area: Rect, offset: u16) -> Rect {
     let (_, remaining) = take_rows(area, offset);
     take_rows(remaining, 1).0
 }
-
-#[cfg(test)]
-mod tests;

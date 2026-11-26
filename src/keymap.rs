@@ -144,7 +144,7 @@ fn angle_key(mut name: &str) -> Option<Key> {
             if chars.next().is_some() {
                 return None;
             }
-            // In modifier notation the letter name is case-insensitive. Shift is explicit.
+
             Code::Char(c.to_ascii_lowercase())
         }
         _ => return None,
@@ -434,94 +434,4 @@ pub(crate) fn display_sequence(sequence: &[Key]) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn notation_matches_terminal_keys() {
-        for (notation, code, mods) in [
-            ("G", Code::Char('G'), Mods::NONE),
-            ("T", Code::Char('t'), Mods::SHIFT),
-            ("?", Code::Char('?'), Mods::SHIFT),
-            ("<C-d>", Code::Char('d'), Mods::CONTROL),
-            ("<C-Up>", Code::Up, Mods::CONTROL),
-            ("<S-Tab>", Code::BackTab, Mods::SHIFT),
-            ("<CR>", Code::Enter, Mods::NONE),
-            ("<Esc>", Code::Esc, Mods::NONE),
-            ("<Space>", Code::Char(' '), Mods::NONE),
-            ("<lt>", Code::Char('<'), Mods::SHIFT),
-            ("<Bslash>", Code::Char('\\'), Mods::NONE),
-            ("<Bar>", Code::Char('|'), Mods::SHIFT),
-            ("<M-x>", Code::Char('x'), Mods::ALT),
-            ("<S-x>", Code::Char('X'), Mods::NONE),
-            ("<A-F5>", Code::F(5), Mods::ALT),
-        ] {
-            assert_eq!(
-                parse_keys(notation, &[], &[]),
-                Some(vec![normalize(code, mods)]),
-                "{notation}"
-            );
-        }
-        let leader = parse_keys("<Space>t", &[], &[]).unwrap();
-        assert_eq!(
-            parse_keys("<Leader>n", &leader, &[]),
-            parse_keys(" tn", &[], &[])
-        );
-        assert_eq!(
-            parse_keys("<LocalLeader>q", &[], &leader),
-            parse_keys(" tq", &[], &[])
-        );
-        for bad in ["", "123456789", "<bad>", "<Leader", "<Plug>foo"] {
-            assert!(parse_keys(bad, &leader, &[]).is_none(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn rhs_allows_only_documented_actions() {
-        use BindingAction::*;
-        for (rhs, expected) in [
-            ("<Cmd>q<CR>", Quit),
-            (":tabn 3<cr>", Tab(2)),
-            ("4gt", Tab(3)),
-            ("gT", Cycle(-1)),
-            (":tabprev", Cycle(-1)),
-            ("gt", Cycle(1)),
-            (":wincmd h", FocusRail),
-            ("<C-w>l", FocusMain),
-            ("gjzz", Move(1)),
-            ("gkz.", Move(-1)),
-            ("<Up>", Move(-1)),
-            ("gg", First),
-            ("G", Last),
-            ("<C-d>zz", HalfPage(1)),
-            ("<C-u>zv", HalfPage(-1)),
-            ("/", Search),
-            (":", Command),
-            ("?", Tab(5)),
-        ] {
-            assert_eq!(vim_action(rhs), Some(expected), "{rhs}");
-        }
-        for rhs in [
-            "q",
-            "n",
-            "N",
-            "tabnext",
-            ":q!",
-            ":q | call Foo()",
-            ":bp",
-            ":resize -2",
-            "<Plug>x",
-            "fzz",
-            "6gt",
-            ":tabn +1",
-            "<cmd>q<cr>j",
-            "<C-w>H",
-            "<C-w>hzz",
-        ] {
-            assert_eq!(vim_action(rhs), None, "{rhs}");
-        }
-    }
 }

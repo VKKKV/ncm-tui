@@ -307,8 +307,6 @@ impl<'a> Help<'a> {
     }
 }
 
-// Prefer breaking at spaces or `·` so help lines do not split words mid-token;
-// fall back to hard wrapping to preserve every part of long paths or bindings.
 pub(super) fn wrap_rows(lines: Vec<Line<'_>>, width: u16) -> Vec<Line<'_>> {
     let mut rows = Vec::new();
     let width = usize::from(width);

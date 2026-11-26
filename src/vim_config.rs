@@ -225,8 +225,7 @@ fn vim_runtime(home: Option<&Path>, xdg_config_home: Option<&Path>) -> Option<Ru
 
 fn nvim_runtime(home: Option<&Path>, xdg_config_home: Option<&Path>) -> Option<Runtime> {
     nvim_config_path(home, xdg_config_home)?;
-    // Query the maps after startup so sourced files and plugin configuration are
-    // included. The static parser remains the fallback when Neovim is unavailable.
+
     let script = format!(
         r#"lua local m=vim.api.nvim_get_keymap("n"); local out={{timeout=vim.o.timeoutlen, leader=vim.g.mapleader, maps={{}}}}; for _,x in ipairs(m) do if x.buffer==0 and x.expr==0 and type(x.rhs)=="string" and x.rhs~="" then out.maps[#out.maps+1]={{lhs=x.lhs,rhs=x.rhs}} end end; io.stdout:write("{RUNTIME_MARKER}" .. vim.fn.json_encode(out))"#
     );
@@ -246,7 +245,7 @@ fn read_config(path: &Path) -> io::Result<String> {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        // O_NONBLOCK lets us reject a FIFO after opening it without waiting for a writer.
+
         options.custom_flags(0o4000);
     }
     #[cfg(not(target_os = "linux"))]
@@ -456,8 +455,7 @@ impl Parser {
                 } else if matches!(command, "endfunction" | "endfunc" | "enddef") {
                     functions = functions.saturating_sub(1);
                 }
-                // Only split commands with known quoting rules. An arbitrary Ex command
-                // (such as :autocmd) may own the whole remainder of the line.
+
                 if !(normal || other_mode || matches!(command, "let" | "set")) {
                     break;
                 }
@@ -630,8 +628,6 @@ struct Token<'a> {
     close: Option<usize>,
 }
 
-// Lex strings and comments as opaque spans. Pair delimiters and Lua blocks
-// in one pass, so skipping a callback never inspects its statements or commas.
 fn lua_tokens(mut text: &str) -> (Vec<Token<'_>>, bool) {
     use Lua::*;
     let mut tokens: Vec<Token<'_>> = Vec::new();
@@ -837,8 +833,6 @@ fn lua_statement_end(tokens: &[Token<'_>], at: usize) -> bool {
     }
 }
 
-// The returned ranges use token indices from the whole file, including inside
-// a table. A trailing separator is accepted for tables only.
 fn lua_fields<'a>(
     tokens: &'a [Token<'_>],
     open: usize,
@@ -1026,349 +1020,5 @@ impl Parser {
         } else {
             self.config.ignored += 1;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use BindingAction::*;
-    use std::fs;
-
-    const VIM_ENTRY: &str = r#"" nnoremap badA j
-let mapleader = " " " leader applies to subsequent mappings
-let g:maplocalleader = 'xy'
-set number timeoutlen=400
-nnoremap <silent> <script> <nowait> <unique> <Leader>tn :tabn<CR>
-nmap <Leader>tp :tabp<CR>
-nnoremap <LocalLeader>h :wincmd h<CR>
-map <Leader>q :q<CR> | " nnoremap badB j
-nnoremap <Leader>l
-  \ :wincmd l<CR>
-nnoremap <Leader>q :write<CR>
-nnoremap <silent> <expr> badC j
-nnoremap <buffer> badD k
-nnoremap badE :call Something()<CR>
-nnoremap badF <Plug>(plugin)
-nnoremap <Bogus> j
-vnoremap badG j
-map! badH k
-let sample = "nnoremap badI j | nnoremap badJ j"
-nnoremap badK :echo "not an inline comment"<CR>
-function! Example()
-  nnoremap badL j
-endfunction
-let sample =<< trim END
-  nnoremap badM j
-END
-source not-read.vim
-"#;
-
-    const LUA_ENTRY: &str = r#"-- vim.keymap.set('n', 'badA', 'j')
---[=[
-vim.keymap.set('n', 'badB', 'j')
-]=]
-local sample = [==[
-vim.keymap.set('n', 'badC', 'j')
-]==]
-local quoted = "vim.keymap.set(\"n\", \"badD\", \"j\")"
-require('not_read')
-local map = vim.keymap.set
-local km = vim.api.nvim_set_keymap
-vim.g.mapleader = ' '
-vim.g.maplocalleader = [[ab]]
-vim.opt.timeoutlen = 25
-vim.o.timeoutlen = 200
-map({ 'x', 'normal' }, '<Leader>q', [=[<cmd>quit<cr>]=], {
-  desc = "Quote: \"Quit\", plus ), } and end", meta = { 'buffer', true },
-})
-map('n', '<C-d>', '<C-d>zz')
-map('n', '<C-u>', '<C-u>zz')
-map('n', '\"', 'j')
-km('n', '<LocalLeader>l', '<cmd>wincmd l<cr>', { expr = false })
-vim.keymap.set('n', '<Leader>tn', ':tabnext 4<CR>')
-vim.api.nvim_set_keymap('n', 'zz', 'gT', {})
-map('n', '<Leader>q', '<cmd>buffers<cr>')
-map('!', 'badE', 'j')
-map({ 'x', 'v' }, 'badF', 'k')
-map('n', 'badG', 'j', { buffer = true })
-map('n', 'badH', 'j', { ['expr'] = true })
-map('n', 'badI', 'j', options)
-map('n', 'badJ', function()
-  if something then
-    vim.keymap.set('n', 'badK', 'j')
-  end
-  return (function(_, _) return 'x', 'y' end)(1, 2)
-end, { desc = 'an actual callback' })
-map('n', 'badL', 'g' .. 't')
-local setup = function()
-  vim.keymap.set('n', 'badM', 'j')
-end
-map = user_function
-map('n', 'badN', 'j')
-"#;
-
-    fn binding(lhs: &str, action: BindingAction) -> (KeySeq, BindingAction) {
-        (parse_keys(lhs, &[], &[]).unwrap(), action)
-    }
-
-    #[test]
-    fn vimscript_fixture() {
-        let mut parser = Parser::default();
-        parser.vim(VIM_ENTRY);
-        let config = parser.config;
-        assert_eq!(config.timeout_ms, 400);
-        assert_eq!((config.warnings, config.ignored), (1, 8));
-        assert_eq!(
-            config.bindings,
-            [
-                binding(" tn", Cycle(1)),
-                binding(" tp", Cycle(-1)),
-                binding("xyh", FocusRail),
-                binding(" q", Quit),
-                binding(" l", FocusMain),
-            ]
-        );
-    }
-
-    #[test]
-    fn lua_fixture() {
-        let mut parser = Parser::default();
-        parser.lua(LUA_ENTRY);
-        let config = parser.config;
-        assert_eq!(config.timeout_ms, 200);
-        assert_eq!((config.warnings, config.ignored), (0, 8));
-        assert_eq!(
-            config.bindings,
-            [
-                binding(" q", Quit),
-                binding("<C-d>", HalfPage(1)),
-                binding("<C-u>", HalfPage(-1)),
-                binding("\"", Move(1)),
-                binding("abl", FocusMain),
-                binding(" tn", Tab(3)),
-                binding("zz", Cycle(-1)),
-            ]
-        );
-    }
-
-    #[test]
-    fn leaders_apply_in_source_order_and_dynamic_settings_keep_previous_values() {
-        let mut parser = Parser::default();
-        assert_eq!(parser.config.timeout_ms, 300);
-        parser.vim(
-            r#"nnoremap <Leader>a j
-               let g:mapleader = 'ab' | nnoremap <Leader>a k
-               let g:mapleader = 'z' . 'z'
-               nnoremap <LocalLeader>b gt
-               set timeoutlen=2000"#,
-        );
-        assert_eq!(parser.config.timeout_ms, 1000);
-        parser.lua(
-            r#"vim.g.mapleader = 'z' .. 'z'
-               vim.keymap.set('n', '<Leader>a', 'gg')
-               vim.g.maplocalleader = [[<Space>]]
-               vim.keymap.set('n', '<LocalLeader>b', 'gT')
-               vim.g.mapleader = ''
-               vim.keymap.set('n', '<leader>a', 'k')
-               vim.o.timeoutlen = -2
-               vim.o.timeoutlen = 300 + 100"#,
-        );
-        assert_eq!(parser.config.timeout_ms, 50);
-        assert_eq!((parser.config.warnings, parser.config.ignored), (0, 3));
-        assert_eq!(
-            parser.config.bindings,
-            [
-                binding("\\a", Move(-1)),
-                binding("aba", First),
-                binding("\\b", Cycle(1)),
-                binding(" b", Cycle(-1)),
-            ]
-        );
-    }
-
-    #[test]
-    fn malformed_and_dynamic_lua_do_not_create_partial_mappings() {
-        let mut parser = Parser::default();
-        parser.lua(
-            r#"vim.keymap.set('n', 'a', 'j'); vim.keymap.set('n', 'a', 'k')
-               vim.keymap.set(mode, 'a', 'j')
-               vim.keymap.set({ 'n', mode }, 'b', 'j')
-               vim.keymap.set('n', 'a', 'j', {}, 'extra')
-               vim.keymap.set('n', 'b', 'k',)
-               vim.keymap.set('n', 'b', function()
-                 vim.keymap.set('n', 'c', 'k')"#,
-        );
-        assert_eq!((parser.config.warnings, parser.config.ignored), (2, 3));
-        assert_eq!(parser.config.bindings, [binding("a", Move(-1))]);
-    }
-
-    struct TestDir(PathBuf);
-
-    impl TestDir {
-        fn new() -> Self {
-            use std::sync::atomic::{AtomicUsize, Ordering};
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            loop {
-                let test_dir = std::env::temp_dir().join(format!(
-                    "ncm-tui-vim-{}-{}",
-                    std::process::id(),
-                    NEXT.fetch_add(1, Ordering::Relaxed)
-                ));
-                match fs::create_dir(&test_dir) {
-                    Ok(()) => return Self(test_dir),
-                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
-                    Err(error) => panic!("test scratch directory: {error}"),
-                }
-            }
-        }
-
-        fn write(&self, name: &str, contents: impl AsRef<[u8]>) -> PathBuf {
-            let path = self.0.join(name);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, contents).unwrap();
-            path
-        }
-    }
-
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[test]
-    fn runtime_maps_override_static_bindings() {
-        let mut parser = Parser::default();
-        parser.vim("let mapleader=' '\nnnoremap <Leader>q :tabn<CR>\n");
-        parser.runtime(Runtime {
-            source: "nvim runtime",
-            timeout_ms: Some(200),
-            leader: Some(" ".into()),
-            maps: vec![
-                RuntimeMap {
-                    lhs: " q".into(),
-                    rhs: "<Cmd>q<CR>".into(),
-                },
-                RuntimeMap {
-                    lhs: "<C-d>".into(),
-                    rhs: "<C-d>zz".into(),
-                },
-                RuntimeMap {
-                    lhs: "x".into(),
-                    rhs: "gcc".into(),
-                },
-            ],
-        });
-        assert_eq!(parser.config.timeout_ms, 200);
-        assert_eq!(
-            parser.config.sources.last().unwrap(),
-            Path::new("nvim runtime")
-        );
-        assert_eq!(
-            parser.config.bindings,
-            [binding(" q", Quit), binding("<C-d>", HalfPage(1))]
-        );
-        assert_eq!(parser.config.ignored, 0);
-    }
-
-    #[test]
-    fn load_prefers_nvim_config_and_does_not_follow_includes() {
-        let dir = TestDir::new();
-        dir.write(".vimrc", VIM_ENTRY);
-        dir.write("xdg/vim/vimrc", "nnoremap <Leader>bad :tabnext<CR>\n");
-        dir.write("xdg/nvim/init.vim", "nnoremap <leader>q :tabn<CR>\n");
-        let init_lua = dir.write("xdg/nvim/init.lua", LUA_ENTRY);
-        dir.write("not-read.vim", "nnoremap err j\n");
-        dir.write(
-            "xdg/nvim/lua/not_read.lua",
-            "vim.keymap.set('n', 'err', 'j')\n",
-        );
-        let config = VimConfig::load(Some(&dir.0), Some(&dir.0.join("xdg")));
-        assert_eq!(config.sources, [init_lua]);
-        assert_eq!(config.bindings.len(), 7);
-        assert!(config.bindings.contains(&binding(" tn", Tab(3))));
-        assert!(!config.bindings.contains(&binding(" tp", Cycle(-1))));
-        assert_eq!(
-            (config.timeout_ms, config.warnings, config.ignored),
-            (200, 0, 8)
-        );
-    }
-
-    #[test]
-    fn load_falls_back_to_vim_without_nvim_config() {
-        let dir = TestDir::new();
-        let vimrc = dir.write(
-            ".vimrc",
-            "let mapleader=' '\nnnoremap <Leader>tn :tabn<CR>\n",
-        );
-        let config = VimConfig::load(Some(&dir.0), None);
-        assert_eq!(config.sources, [vimrc]);
-        assert_eq!(config.bindings, [binding(" tn", Cycle(1))]);
-    }
-
-    #[test]
-    fn load_ignores_vim_when_nvim_files_are_oversized_or_invalid() {
-        let dir = TestDir::new();
-        dir.write(".vimrc", "nnoremap a k\n");
-        let mut oversized = b"nnoremap a j\n\"".to_vec();
-        oversized.resize(MAX_FILE_BYTES + 1, b'x');
-        dir.write(".config/nvim/init.vim", &oversized);
-        let oversized = VimConfig::load(Some(&dir.0), Some(Path::new("")));
-        assert_eq!(oversized.warnings, 1);
-        assert!(oversized.sources.is_empty());
-        assert!(oversized.bindings.is_empty());
-
-        dir.write(".config/nvim/init.lua", b"\xff");
-        let invalid = VimConfig::load(Some(&dir.0), None);
-        assert_eq!(invalid.warnings, 1);
-        assert!(invalid.sources.is_empty());
-        assert!(invalid.bindings.is_empty());
-    }
-
-    #[test]
-    fn mapping_budget_counts_duplicates_and_continues_parsing_settings() {
-        let dir = TestDir::new();
-        dir.write(
-            ".vimrc",
-            format!(
-                "{}nnoremap b j\nset timeoutlen=501\n",
-                "nnoremap a j\n".repeat(MAX_MAPPINGS)
-            ),
-        );
-        let config = VimConfig::load(Some(&dir.0), None);
-        assert_eq!(config.bindings, [binding("a", Move(1))]);
-        assert_eq!((config.timeout_ms, config.warnings), (501, 1));
-    }
-
-    #[test]
-    fn unclosed_lua_call_does_not_consume_mapping_budget() {
-        let mut parser = Parser {
-            mappings: MAX_MAPPINGS - 1,
-            ..Parser::default()
-        };
-        parser.lua("vim.keymap.set('n', 'a', 'j'");
-        assert_eq!(parser.mappings, MAX_MAPPINGS - 1);
-        assert_eq!(parser.config.warnings, 1);
-    }
-
-    #[test]
-    fn query_output_drains_large_stdout_without_deadlock_and_kills_on_timeout() {
-        let mut large = std::process::Command::new("sh");
-        large.args(["-c", "head -c 131072 /dev/zero | tr '\\0' 'a'"]);
-        let bytes = query_output_with_timeout(large, Duration::from_millis(1500))
-            .expect("128 KiB stdout must drain concurrently");
-        assert_eq!(bytes.len(), 131_072);
-
-        let mut oversized = std::process::Command::new("sh");
-        oversized.args([
-            "-c",
-            &format!("head -c {} /dev/zero", RUNTIME_OUTPUT + 1024),
-        ]);
-        assert!(query_output_with_timeout(oversized, Duration::from_millis(1500)).is_none());
-
-        let mut hanging = std::process::Command::new("sleep");
-        hanging.arg("10");
-        assert!(query_output_with_timeout(hanging, Duration::from_millis(50)).is_none());
     }
 }

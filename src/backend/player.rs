@@ -75,18 +75,6 @@ impl Mpv {
         Self::default()
     }
 
-    #[cfg(test)]
-    fn with_binary_and_socket(binary: OsString, socket: PathBuf) -> Self {
-        Self {
-            child: None,
-            reader: None,
-            socket,
-            binary: Some(binary),
-            request_id: 0,
-            volume: 100,
-        }
-    }
-
     fn ensure(&mut self) -> Result<(), Error> {
         let alive = match self.child.as_mut() {
             Some(child) => match child.try_wait() {
@@ -133,7 +121,7 @@ impl Mpv {
                 Error::Process(error)
             }
         })?;
-        // Track the spawned child immediately so every startup error path reaps it and removes the socket.
+
         self.child = Some(child);
         if let Err(error) = self.connect_and_init() {
             self.shutdown();
@@ -187,7 +175,6 @@ impl Mpv {
                 Ok(reply.get("data").cloned().unwrap_or(Value::Null))
             }
             Err(error) => {
-                // Transport, EOF, timeout, or framing errors desync the IPC stream; reset mpv cleanly.
                 self.shutdown();
                 Err(error)
             }
@@ -353,162 +340,4 @@ fn socket_path() -> PathBuf {
         .unwrap_or_else(env::temp_dir);
     base.join("ncm-tui")
         .join(format!("mpv-{}.sock", std::process::id()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{
-        os::unix::net::UnixListener,
-        sync::atomic::{AtomicUsize, Ordering},
-    };
-
-    struct TestDir(PathBuf);
-
-    impl TestDir {
-        fn new() -> Self {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let path = env::temp_dir().join(format!(
-                "ncm-mpv-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[test]
-    fn headless_mpv_args_disable_windows_cover_art_and_user_scripts() {
-        for required in [
-            "--no-video",
-            "--audio-display=no",
-            "--load-scripts=no",
-            "--force-window=no",
-        ] {
-            assert!(
-                HEADLESS_ARGS.contains(&required),
-                "missing headless mpv argument: {required}"
-            );
-        }
-    }
-
-    #[test]
-    fn missing_mpv_preserves_setup_error_and_stop_is_noop_when_disconnected() {
-        let dir = TestDir::new();
-        let socket = dir.0.join("mpv.sock");
-        let mut mpv = Mpv::with_binary_and_socket(dir.0.join("missing-mpv").into(), socket.clone());
-        assert!(mpv.stop().is_ok());
-        assert!(mpv.child.is_none());
-        assert!(!socket.exists());
-
-        let err = mpv.play("http://example.test/song.mp3", 0.0).unwrap_err();
-        assert!(matches!(err, Error::Setup(_)), "unexpected error: {err:?}");
-        assert!(mpv.child.is_none());
-        assert!(!socket.exists());
-    }
-
-    #[test]
-    fn command_correlates_request_ids_and_cleans_up_on_socket_eof() {
-        let dir = TestDir::new();
-        let socket = dir.0.join("mpv.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let handle = thread::spawn(move || {
-            let (mut conn, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(conn.try_clone().unwrap());
-            let mut line = String::new();
-            // 1st command: send an unsolicited event before the matching reply.
-            reader.read_line(&mut line).unwrap();
-            let req: Value = serde_json::from_str(&line).unwrap();
-            let id = req["request_id"].as_u64().unwrap();
-            conn.write_all(b"{\"event\":\"idle\"}\n").unwrap();
-            conn.write_all(
-                format!("{{\"request_id\":{id},\"error\":\"property unavailable\"}}\n").as_bytes(),
-            )
-            .unwrap();
-            // 2nd command: reply success.
-            line.clear();
-            reader.read_line(&mut line).unwrap();
-            let req: Value = serde_json::from_str(&line).unwrap();
-            let id = req["request_id"].as_u64().unwrap();
-            conn.write_all(
-                format!("{{\"request_id\":{id},\"error\":\"success\",\"data\":12.5}}\n").as_bytes(),
-            )
-            .unwrap();
-            // 3rd command: close socket to simulate mpv exit / EOF.
-            line.clear();
-            reader.read_line(&mut line).unwrap();
-            drop(conn);
-        });
-
-        let stream = UnixStream::connect(&socket).unwrap();
-        let child = Command::new("sleep").arg("30").spawn().unwrap();
-        let mut mpv = Mpv::with_binary_and_socket("sleep".into(), socket.clone());
-        mpv.child = Some(child);
-        mpv.reader = Some(BufReader::new(stream));
-
-        assert_eq!(mpv.optional_property("time-pos").unwrap(), None);
-        assert!(mpv.reader.is_some());
-        assert_eq!(
-            mpv.optional_property("time-pos").unwrap(),
-            Some(json!(12.5))
-        );
-        let err = mpv.property("time-pos").unwrap_err();
-        assert!(matches!(err, Error::Exit(_)), "unexpected error: {err:?}");
-        assert!(mpv.reader.is_none());
-        assert!(mpv.child.is_none());
-        assert!(!socket.exists());
-
-        let state = mpv.state().unwrap();
-        assert!(!state.playing);
-        handle.join().unwrap();
-    }
-
-    #[test]
-    fn ensure_cleans_up_child_and_socket_on_early_exit() {
-        let dir = TestDir::new();
-        let socket = dir.0.join("mpv.sock");
-        let mut mpv = Mpv::with_binary_and_socket("true".into(), socket.clone());
-        let err = mpv.pause().unwrap_err();
-        assert!(matches!(err, Error::Exit(_)), "unexpected error: {err:?}");
-        assert!(mpv.child.is_none());
-        assert!(mpv.reader.is_none());
-        assert!(!socket.exists());
-    }
-
-    #[test]
-    fn ensure_cleans_up_child_and_socket_when_connect_init_fails() {
-        let dir = TestDir::new();
-        let socket = dir.0.join("mpv.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let handle = thread::spawn(move || {
-            let (mut conn, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(conn.try_clone().unwrap());
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            let req: Value = serde_json::from_str(&line).unwrap();
-            let id = req["request_id"].as_u64().unwrap();
-            conn.write_all(
-                format!("{{\"request_id\":{id},\"error\":\"volume failed\"}}\n").as_bytes(),
-            )
-            .unwrap();
-        });
-
-        let child = Command::new("sleep").arg("30").spawn().unwrap();
-        let mut mpv = Mpv::with_binary_and_socket("sleep".into(), socket.clone());
-        mpv.child = Some(child);
-        let err = mpv.connect_and_init().unwrap_err();
-        assert!(matches!(err, Error::Exit(_)), "unexpected error: {err:?}");
-        mpv.shutdown();
-        assert!(mpv.child.is_none());
-        assert!(mpv.reader.is_none());
-        assert!(!socket.exists());
-        handle.join().unwrap();
-    }
 }

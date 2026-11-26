@@ -8,7 +8,6 @@ fn object_field<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
         .find_map(|key| value.get(key).filter(|field| !field.is_null()))
 }
 
-// Descend through response/record wrappers without borrowing another record's metadata.
 fn field<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
     object_field(value, keys).or_else(|| {
         value.as_object()?.iter().find_map(|(key, child)| {
@@ -118,7 +117,7 @@ fn duration(value: &Value) -> Option<f64> {
     if let Some(milliseconds) = field(value, &["durationMs", "dt"]).and_then(num) {
         return Some((milliseconds / 1000.0).max(0.0));
     }
-    // API results sometimes use milliseconds for `duration`; playback state uses seconds.
+
     field(value, DURATION_KEYS)
         .and_then(num)
         .map(|n| if n > 10_000.0 { n / 1000.0 } else { n.max(0.0) })
@@ -146,8 +145,7 @@ fn track(value: &Value) -> Option<Track> {
         })
         .unwrap_or(value);
     let id = id(id_source, &["songId", "trackId"]);
-    // Account APIs (red heart, liked-list membership) and stream lookup use the
-    // top-level numeric original ID; never recurse into nested originSongSimpleData.
+
     let original_id = top_text(id_source, &["originalId", "original_id"])
         .or_else(|| {
             ["id", "songId", "trackId"].iter().find_map(|key| {
@@ -406,152 +404,4 @@ pub(super) fn lyrics(value: &Value) -> Result<Vec<Lyric>, Error> {
     };
     result.sort_by(|a, b| a.at.total_cmp(&b.at));
     Ok(result)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_track_ids_and_playlists_from_inline_json() {
-        let sample: Value = serde_json::json!({
-            "songs": [{"encryptedId": "sample-a", "originalId": "186016", "name": "晴天"}],
-            "playlists": [{"encryptedId": "sample-list", "originalId": "1", "name": "Sample Playlist"}]
-        });
-        let sample_tracks = tracks(&sample).unwrap();
-        assert_eq!(sample_tracks[0].id, "sample-a");
-        let sample_lists = playlists(&sample).unwrap();
-        assert_eq!(sample_lists[0].id, "sample-list");
-
-        let search: Value = serde_json::from_str(
-            r#"{
-              "code": 200,
-              "data": {"result": {"songs": [
-                {"song": {"songName": "晴天", "encryptedId": "song-a", "originalId": 123456789012345678901, "duration": 269947},
-                 "artists": [{"name": "周杰伦"}, {"name": "客座歌手"}],
-                 "album": {"name": "叶惠美", "picUrl": "https://example.test/album.jpg"},
-                 "privilege": {"visible": true, "plLevel": "standard"}},
-                {"name": "隐藏歌曲", "id": 79, "visible": false, "freeTrailFlag": true},
-                {"title": "试听歌曲", "id": "trial-id", "originalId": "80", "plLevel": "none", "freeTrailFlag": true},
-                {"name": "无音源", "id": "missing-audio", "privilege": {"plLevel": "none"}},
-                {"name": "无版权", "id": "no-permission", "playFlag": false}
-              ]}}
-            }"#,
-        )
-        .unwrap();
-        let found = tracks(&search).unwrap();
-        assert_eq!(found[0].id, "song-a");
-        assert_eq!(found[0].original_id, "123456789012345678901");
-        assert_eq!(found[0].like_id(), "123456789012345678901");
-        assert!(found[0].playable);
-        assert!(!found[1].playable);
-        assert!(found[2].playable);
-        assert!(!found[3].playable);
-        assert!(!found[4].playable);
-
-        let fallback: Value = serde_json::json!({
-            "songs": [{"originalId": "999", "name": "Fallback"}]
-        });
-        assert_eq!(tracks(&fallback).unwrap()[0].id, "999");
-    }
-
-    #[test]
-    fn extracts_album_and_track_covers_across_fallbacks_and_rejects_empty_urls() {
-        let albums_payload = serde_json::json!({
-            "data": [
-                {
-                    "id": 10,
-                    "name": "Blur Only",
-                    "picUrl": "",
-                    "blurPicUrl": "https://example.test/blur.jpg"
-                },
-                {
-                    "album": {
-                        "id": 11,
-                        "name": "Wrapped",
-                        "picUrl": "//example.test/wrapped.jpg"
-                    },
-                    "artist": {"name": "Artist"}
-                },
-                {
-                    "id": 12,
-                    "name": "Invalid Numeric",
-                    "picUrl": 0,
-                    "cover": "none"
-                }
-            ]
-        });
-        let parsed = albums(&albums_payload["data"]).unwrap();
-        assert_eq!(
-            parsed[0].cover.as_deref(),
-            Some("https://example.test/blur.jpg")
-        );
-        assert_eq!(
-            parsed[1].cover.as_deref(),
-            Some("https://example.test/wrapped.jpg")
-        );
-        assert_eq!(parsed[1].artist, "Artist");
-        assert_eq!(parsed[2].cover, None);
-
-        let album_response = serde_json::json!({
-            "album": {
-                "id": 20,
-                "name": "Album 20",
-                "picUrl": "http://example.test/top-album.jpg"
-            },
-            "songs": [
-                {
-                    "id": 200,
-                    "name": "Track A",
-                    "album": "Album 20",
-                    "al": {"id": 20, "name": "Album 20", "picUrl": "https://example.test/al.jpg"}
-                }
-            ]
-        });
-        assert_eq!(
-            album_cover(&album_response).as_deref(),
-            Some("http://example.test/top-album.jpg")
-        );
-        let parsed_tracks = tracks(&album_response).unwrap();
-        assert_eq!(
-            parsed_tracks[0].cover.as_deref(),
-            Some("https://example.test/al.jpg")
-        );
-        assert_eq!(parsed_tracks[0].album_id, "20");
-    }
-
-    #[test]
-    fn cloudsearch_cover_track_ignores_nested_origin_song_id() {
-        let payload = serde_json::json!({
-            "code": 200,
-            "result": {
-                "songs": [
-                    {
-                        "id": 2668397359_u64,
-                        "name": "晴天 (原唱 周杰伦)",
-                        "ar": [{"id": 1, "name": "RyaVocal"}],
-                        "al": {"id": 2, "name": "晴天", "picUrl": "https://example.test/cover.jpg"},
-                        "dt": 270000,
-                        "originSongSimpleData": {
-                            "songId": 186016,
-                            "name": "晴天",
-                            "artists": [{"id": 6452, "name": "周杰伦"}],
-                            "albumMeta": {"id": 18903, "name": "叶惠美"}
-                        }
-                    },
-                    {
-                        "id": "encrypted-cover",
-                        "name": "晴天 (翻唱)",
-                        "originSongSimpleData": {"songId": 186016}
-                    }
-                ]
-            }
-        });
-        let parsed = tracks(&payload).unwrap();
-        assert_eq!(parsed[0].id, "2668397359");
-        assert_eq!(parsed[0].original_id, "2668397359");
-        assert_eq!(parsed[0].like_id(), "2668397359");
-        assert_eq!(parsed[1].id, "encrypted-cover");
-        assert_eq!(parsed[1].original_id, "");
-    }
 }

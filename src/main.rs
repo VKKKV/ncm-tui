@@ -129,8 +129,7 @@ fn image_picker() -> Picker {
     }) {
         return Picker::halfblocks();
     }
-    // A tmux passthrough query can leave its reader thread holding stdin while
-    // the UI starts. Use the environment hint and half-blocks instead.
+
     if env::var_os("TMUX").is_some() {
         let mut picker = Picker::halfblocks();
         if kitty_hint {
