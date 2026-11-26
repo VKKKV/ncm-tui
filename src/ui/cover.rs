@@ -3,18 +3,32 @@ use ratatui::layout::Rect;
 use ratatui::style::Color;
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders};
+use ratatui_image::picker::Picker;
 
 use super::take_rows;
 use super::theme::{MUTED, RULE};
 use crate::cover::Art;
 
-pub(super) fn panel(frame: &mut Frame, area: Rect, label: &str, art: Option<&Art>, seed: &str) {
+pub(super) fn panel(
+    frame: &mut Frame,
+    area: Rect,
+    label: &str,
+    art: Option<&Art>,
+    seed: &str,
+    picker: Option<&Picker>,
+) {
     let (heading, body) = take_rows(area, 1);
     frame.render_widget(Line::styled(label, MUTED), heading);
-    picture(frame, body, art, seed);
+    picture(frame, body, art, seed, picker);
 }
 
-pub(super) fn picture(frame: &mut Frame, area: Rect, art: Option<&Art>, seed: &str) {
+pub(super) fn picture(
+    frame: &mut Frame,
+    area: Rect,
+    art: Option<&Art>,
+    seed: &str,
+    picker: Option<&Picker>,
+) {
     let height = area.height.min(15);
     let width = area.width.min(2 * height.saturating_sub(1));
     if width < 3 || height < 3 {
@@ -24,6 +38,12 @@ pub(super) fn picture(frame: &mut Frame, area: Rect, art: Option<&Art>, seed: &s
     let outer = Rect::new(area.x, area.y, width, height);
     let inner = border.inner(outer);
     frame.render_widget(border, outer);
+
+    if let Some(art) = art
+        && art.render(frame, inner, picker)
+    {
+        return;
+    }
 
     let hash = seed.bytes().fold(0x811c9dc5_u32, |hash, byte| {
         (hash ^ u32::from(byte)).wrapping_mul(0x01000193)
@@ -49,20 +69,29 @@ pub(super) fn picture(frame: &mut Frame, area: Rect, art: Option<&Art>, seed: &s
 }
 
 pub(super) fn sidebar(frame: &mut Frame, area: Rect, view: &super::View<'_>) {
-    let (album, rest) = take_rows(area, area.height.div_ceil(2));
+    let album_height = area.height.saturating_sub(1) / 2;
+    let (album, rest) = take_rows(area, album_height);
     let (_, playlist) = take_rows(rest, 1);
     let title = view
         .playback
         .track
         .as_ref()
         .map_or("Nothing playing", |track| track.title.as_str());
-    panel(frame, album, "ALBUM", view.album_art, title);
+    panel(
+        frame,
+        album,
+        "ALBUM",
+        view.album_art,
+        title,
+        view.image_picker,
+    );
     panel(
         frame,
         playlist,
         view.playlist_label,
         view.playlist_art,
         view.playlist_title.unwrap_or("Playlist"),
+        view.image_picker,
     );
 }
 

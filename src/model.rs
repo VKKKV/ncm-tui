@@ -28,6 +28,7 @@ pub struct Album {
 #[derive(Debug, Clone, Default)]
 pub struct Playback {
     pub track: Option<Track>,
+    pub liked: Option<bool>,
     pub playing: bool,
     pub position: f64,
     pub volume: u8,

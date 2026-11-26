@@ -323,15 +323,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_track_ids_and_playlists_from_fixtures() {
-        let demo: Value = serde_json::from_str(include_str!("../../fixtures/demo.json")).unwrap();
+    fn parses_track_ids_and_playlists_from_inline_json() {
+        let demo: Value = serde_json::json!({
+            "songs": [{"encryptedId": "demo-qingtian", "originalId": "186016", "name": "晴天"}],
+            "playlists": [{"encryptedId": "demo-favorites", "originalId": "1", "name": "Demo Favorites"}]
+        });
         let demo_tracks = tracks(&demo).unwrap();
         assert_eq!(demo_tracks[0].id, "demo-qingtian");
         let demo_lists = playlists(&demo).unwrap();
         assert_eq!(demo_lists[0].id, "demo-favorites");
 
-        let search: Value =
-            serde_json::from_str(include_str!("../../fixtures/cli-search.json")).unwrap();
+        let search: Value = serde_json::from_str(
+            r#"{
+              "code": 200,
+              "data": {"result": {"songs": [
+                {"song": {"songName": "晴天", "encryptedId": "song-a", "originalId": 123456789012345678901, "duration": 269947},
+                 "artists": [{"name": "周杰伦"}, {"name": "客座歌手"}],
+                 "album": {"name": "叶惠美", "picUrl": "https://example.test/album.jpg"},
+                 "privilege": {"visible": true, "plLevel": "standard"}},
+                {"name": "隐藏歌曲", "id": 79, "visible": false, "freeTrailFlag": true},
+                {"title": "试听歌曲", "id": "trial-id", "originalId": "80", "plLevel": "none", "freeTrailFlag": true},
+                {"name": "无音源", "id": "missing-audio", "privilege": {"plLevel": "none"}},
+                {"name": "无版权", "id": "no-permission", "playFlag": false}
+              ]}}
+            }"#,
+        )
+        .unwrap();
         let found = tracks(&search).unwrap();
         assert_eq!(found[0].id, "song-a");
         assert!(found[0].playable);

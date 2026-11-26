@@ -8,6 +8,8 @@ use std::{
 
 use crossterm::event::KeyEvent;
 
+use ratatui_image::picker::Picker;
+
 use crate::{
     backend::{Backend, Error, Reply, Request},
     cover::{self, Art},
@@ -255,6 +257,7 @@ pub struct App {
     last_played: Option<Track>,
     album: ArtSlot,
     playlist: ArtSlot,
+    image_picker: Option<Picker>,
     jobs: VecDeque<Work>,
     in_flight: bool,
     send: Option<mpsc::Sender<Work>>,
@@ -330,6 +333,7 @@ impl App {
             last_played: None,
             album: ArtSlot::new()?,
             playlist: ArtSlot::new()?,
+            image_picker: None,
             jobs: VecDeque::new(),
             in_flight: false,
             send: Some(send),
@@ -339,6 +343,10 @@ impl App {
         };
         app.enqueue(Request::Probe, 0);
         Ok(app)
+    }
+
+    pub fn set_image_picker(&mut self, picker: Picker) {
+        self.image_picker = Some(picker);
     }
 
     pub fn view(&self, now: Instant) -> View<'_> {
@@ -384,6 +392,7 @@ impl App {
             }),
             album_art: self.album.art.as_deref(),
             playlist_art: self.playlist.art.as_deref(),
+            image_picker: self.image_picker.as_ref(),
             confirm_clear: self.input.confirming(),
             show_setup: self.setup,
             vim_keymap: self.input.help(),

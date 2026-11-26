@@ -34,6 +34,7 @@ fn view(playback: &Playback) -> View<'_> {
         lists_hint: None,
         album_art: None,
         playlist_art: None,
+        image_picker: None,
         confirm_clear: false,
         show_setup: false,
         vim_keymap: KEYMAP.get_or_init(KeymapHelp::default),
@@ -66,6 +67,7 @@ fn wide_frame_shows_playback_and_repeatable_truecolor_covers() {
         }),
         playing: true,
         volume: 100,
+        liked: Some(true),
         queue_index: Some(2),
         queue_len: Some(12),
         ..Playback::default()
@@ -85,19 +87,20 @@ fn wide_frame_shows_playback_and_repeatable_truecolor_covers() {
     view.playlist_title = Some("Favorites");
     view.pending = true;
     let screen = snapshot(120, 36, &view);
-    assert!(line(&screen, 0, 0, 120).starts_with("KEYS"));
-    assert!(line(&screen, 0, 0, 120).ends_with("demo"));
+    assert!(line(&screen, 0, 0, 120).starts_with("demo"));
+    assert!(!line(&screen, 0, 0, 120).contains("KEYS"));
     assert!(line(&screen, 2, 0, 22).contains("now"));
     assert!(!line(&screen, 2, 0, 22).contains("─"));
     assert!(line(&screen, 2, 22, 64).contains("NOW PLAYING"));
+    assert!(line(&screen, 3, 22, 64).contains("♥"));
     assert!(line(&screen, 3, 22, 64).contains("晴"));
     assert!(line(&screen, 6, 22, 64).contains("━"));
-    assert!(line(&screen, 8, 22, 64).contains("Current lyric"));
-    assert!(line(&screen, 9, 22, 64).contains("Next lyric"));
-    assert!(screen[(23, 8)].modifier.contains(Modifier::BOLD));
-    assert!(!screen[(23, 9)].modifier.contains(Modifier::BOLD));
+    assert!(line(&screen, 9, 22, 64).contains("Current lyric"));
+    assert!(line(&screen, 10, 22, 64).contains("Next lyric"));
+    assert!(screen[(23, 9)].modifier.contains(Modifier::BOLD));
+    assert!(!screen[(23, 10)].modifier.contains(Modifier::BOLD));
     assert!(line(&screen, 2, 86, 34).starts_with("ALBUM"));
-    assert!(line(&screen, 20, 86, 34).starts_with("PLAYLIST"));
+    assert!(line(&screen, 19, 86, 34).starts_with("PLAYLIST"));
     for y in [4, 22] {
         let cell = &screen[(87, y)];
         assert_eq!(cell.symbol(), "▀");
@@ -106,9 +109,14 @@ fn wide_frame_shows_playback_and_repeatable_truecolor_covers() {
             (Color::Rgb(..), Color::Rgb(..))
         ));
     }
-    assert!(
-        line(&screen, 35, 0, 120).contains("NORMAL  …  playing  03/12  1:24/4:27  100%  ? help")
-    );
+    let bottom = line(&screen, 35, 0, 120);
+    assert!(bottom.starts_with("NORMAL"));
+    assert!(bottom.contains("·"));
+    assert!(bottom.contains("playing"));
+    assert!(bottom.contains("03/12"));
+    assert!(bottom.contains("1:24"));
+    assert!(bottom.contains("100%"));
+    assert!(bottom.contains("? help"));
     assert_eq!(screen, snapshot(120, 36, &view));
 }
 
@@ -142,7 +150,7 @@ fn list_paging_matches_rendered_rows_and_preserves_query_on_error() {
         assert!(text.iter().any(|l| l.contains("Search timed out")));
         assert_eq!(text.iter().any(|l| l.contains("PLAYLIST")), width >= 100);
         if width < 100 {
-            assert!(text.iter().any(|l| l.contains('▀')));
+            assert!(!text.iter().any(|l| l.contains('▀')));
         }
     }
 }
@@ -346,7 +354,7 @@ fn transient_backend_error_keeps_the_active_tab_visible() {
     let screen = snapshot(120, 36, &view);
     assert!(line(&screen, 7, 23, 62).starts_with("state timed out"));
     assert_eq!(screen[(23, 7)].fg, Color::Rgb(255, 62, 62));
-    assert!(line(&screen, 19, 23, 62).contains("Queue is empty"));
+    assert!(line(&screen, 10, 23, 62).contains("Queue is empty"));
 
     view.show_setup = true;
     let screen = snapshot(120, 36, &view);

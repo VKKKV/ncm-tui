@@ -3,7 +3,7 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
-use super::theme::{BOLD, MUTED, RED, RULE, TEXT, clean, rule, time};
+use super::theme::{BOLD, MUTED, RED, RULE, TEXT, clean, rule, time_fixed};
 use super::{View, cover, lists, row, take_rows};
 use crate::model::BackendStatus;
 
@@ -11,7 +11,20 @@ pub(super) fn header(frame: &mut Frame, area: Rect, view: &View<'_>, cover_heigh
     frame.render_widget(Line::styled("NOW PLAYING", MUTED), row(area, 0));
     let track = view.playback.track.as_ref();
     let title = track.map_or("Nothing playing", |t| t.title.as_str());
-    frame.render_widget(Line::styled(clean(title), BOLD), row(area, 1));
+    if track.is_some() {
+        let mut spans = Vec::new();
+        if let Some(liked) = view.playback.liked {
+            spans.push(Span::styled(
+                if liked { "♥" } else { "♡" },
+                if liked { RED } else { MUTED },
+            ));
+            spans.push(Span::raw(" "));
+        }
+        spans.push(Span::styled(clean(title), BOLD));
+        frame.render_widget(Line::from(spans), row(area, 1));
+    } else {
+        frame.render_widget(Line::styled(clean(title), BOLD), row(area, 1));
+    }
     if let Some(track) = track {
         let mut detail = vec![Span::styled(clean(&track.artist), MUTED)];
         if !track.album.is_empty() {
@@ -25,7 +38,7 @@ pub(super) fn header(frame: &mut Frame, area: Rect, view: &View<'_>, cover_heigh
     let (_, remaining) = take_rows(area, 3);
     let (picture, remaining) = take_rows(remaining, cover_height);
     if cover_height > 0 {
-        cover::picture(frame, picture, view.album_art, title);
+        cover::picture(frame, picture, view.album_art, title, view.image_picker);
     }
     frame.render_widget(rule(area.width), row(remaining, 0));
     if let Some(track) = track {
@@ -51,9 +64,10 @@ pub(super) fn header(frame: &mut Frame, area: Rect, view: &View<'_>, cover_heigh
 }
 
 fn progress(frame: &mut Frame, area: Rect, elapsed: f64, duration: f64) {
-    let elapsed_label = time(elapsed);
+    let elapsed_label = time_fixed(elapsed, 5);
     let width = usize::from(area.width);
-    let bar = width.saturating_sub(elapsed_label.len() + 2).min(40);
+    let label_width = elapsed_label.chars().count();
+    let bar = width.saturating_sub(label_width + 2).min(40);
     let fraction = if elapsed.is_finite() && duration.is_finite() && duration > 0.0 {
         (elapsed / duration).clamp(0.0, 1.0)
     } else {

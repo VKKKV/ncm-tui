@@ -30,6 +30,15 @@ pub(super) fn time(seconds: f64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
+pub(super) fn time_fixed(seconds: f64, width: usize) -> String {
+    let text = time(seconds);
+    if text.chars().count() >= width {
+        text
+    } else {
+        format!("{text:>width$}")
+    }
+}
+
 pub(super) fn rule(width: u16) -> Line<'static> {
     Line::styled("─".repeat(usize::from(width)), RULE)
 }

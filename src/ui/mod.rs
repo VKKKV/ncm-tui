@@ -9,6 +9,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::widgets::Block;
+use ratatui_image::picker::Picker;
 
 use crate::cover::Art;
 use crate::keymap::KeymapHelp;
@@ -37,6 +38,7 @@ pub struct View<'a> {
     pub lists_hint: Option<&'a str>,
     pub album_art: Option<&'a Art>,
     pub playlist_art: Option<&'a Art>,
+    pub image_picker: Option<&'a Picker>,
     pub confirm_clear: bool,
     pub show_setup: bool,
     pub vim_keymap: &'a KeymapHelp,
@@ -54,8 +56,8 @@ pub struct Row {
 
 const WIDE: u16 = 100;
 const HORIZONTAL: u16 = 80;
-const NOW_HEADER: u16 = 6;
-const LIST_HEADER: u16 = NOW_HEADER + 1;
+const NOW_HEADER: u16 = 7;
+const LIST_HEADER: u16 = NOW_HEADER;
 const INLINE_COVER: u16 = 12;
 
 struct Screen {
@@ -92,17 +94,15 @@ impl Screen {
     }
 
     fn help_sections(&self) -> (Rect, Rect, u16) {
-        center_sections(self.center, false, false)
+        let header = 6.min(self.center.height);
+        let (context, content) = take_rows(self.center, header);
+        (context, content, 0)
     }
 }
 
 fn center_sections(area: Rect, inline_cover: bool, list: bool) -> (Rect, Rect, u16) {
-    let cover = if inline_cover && area.width >= 8 {
-        let available = area.height.saturating_sub(if list {
-            LIST_HEADER + 3
-        } else {
-            NOW_HEADER + 2
-        });
+    let cover = if inline_cover && !list && area.width >= 8 {
+        let available = area.height.saturating_sub(NOW_HEADER + 2);
         if available >= 3 {
             available.min(INLINE_COVER)
         } else {
@@ -113,7 +113,7 @@ fn center_sections(area: Rect, inline_cover: bool, list: bool) -> (Rect, Rect, u
     };
     let height = area.height - cover;
     let header = if list {
-        (height / 2).max(LIST_HEADER).min(height.saturating_sub(2))
+        LIST_HEADER.min(height)
     } else {
         NOW_HEADER.min(height)
     };
@@ -159,7 +159,11 @@ pub fn draw(frame: &mut Frame, view: &View<'_>) {
     let screen = Screen::new(area);
     frame.render_widget(Block::default().style(Style::new().bg(theme::BG)), area);
     status::top(frame, screen.top, view.status);
-    frame.render_widget(theme::rule(screen.rule.width), screen.rule);
+    let mut rule = theme::rule(screen.rule.width);
+    if view.mode.eq_ignore_ascii_case("MUSIC") {
+        rule.style = theme::RED;
+    }
+    frame.render_widget(rule, screen.rule);
     tabs::draw(frame, screen.rail, view, area.width < HORIZONTAL);
     cover::sidebar(frame, screen.covers, view);
     status::bottom(frame, screen.bottom, view);

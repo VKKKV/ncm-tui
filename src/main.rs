@@ -11,7 +11,7 @@ mod vim_config;
 use std::{
     env,
     ffi::OsString,
-    io::{self, Stdout},
+    io::{self, Stdout, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -24,6 +24,7 @@ use crossterm::{
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
+use ratatui_image::picker::{Picker, ProtocolType};
 
 const USAGE: &str = "Usage: ncm-tui [--demo] [--login] [--import-session <path>]\n\
     --login                  scan a NetEase QR code and save the session cookie.\n\
@@ -62,12 +63,16 @@ impl Args {
     }
 }
 
-struct Screen;
+struct Screen {
+    clear_images: bool,
+}
 
 impl Screen {
     fn enter() -> io::Result<Self> {
         enable_raw_mode()?;
-        let screen = Self;
+        let screen = Self {
+            clear_images: false,
+        };
         execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
         Ok(screen)
     }
@@ -75,6 +80,11 @@ impl Screen {
 
 impl Drop for Screen {
     fn drop(&mut self) {
+        if self.clear_images {
+            let mut stdout = io::stdout();
+            let _ = stdout.write_all(b"\x1b_Ga=d,d=A,q=2\x1b\\");
+            let _ = stdout.flush();
+        }
         let _ = disable_raw_mode();
         let _ = execute!(
             io::stdout(),
@@ -83,6 +93,33 @@ impl Drop for Screen {
             crossterm::cursor::Show
         );
     }
+}
+
+fn image_picker() -> Picker {
+    let kitty_hint = env::var_os("KITTY_WINDOW_ID").is_some()
+        || env::var("TERM_PROGRAM").is_ok_and(|value| {
+            value.eq_ignore_ascii_case("ghostty") || value.eq_ignore_ascii_case("kitty")
+        })
+        || env::var("TERM").is_ok_and(|value| value.contains("kitty") || value.contains("ghostty"));
+    if env::var("NCM_TUI_IMAGE_PROTOCOL").is_ok_and(|value| {
+        value.eq_ignore_ascii_case("halfblocks") || value.eq_ignore_ascii_case("none")
+    }) {
+        return Picker::halfblocks();
+    }
+    // A tmux passthrough query can leave its reader thread holding stdin while
+    // the UI starts. Use the environment hint and half-blocks instead.
+    if env::var_os("TMUX").is_some() {
+        let mut picker = Picker::halfblocks();
+        if kitty_hint {
+            picker.set_protocol_type(ProtocolType::Kitty);
+        }
+        return picker;
+    }
+    let mut picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
+    if kitty_hint && picker.protocol_type() != ProtocolType::Kitty {
+        picker.set_protocol_type(ProtocolType::Kitty);
+    }
+    picker
 }
 
 fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, mut app: App) -> io::Result<()> {
@@ -180,9 +217,13 @@ fn main() -> std::process::ExitCode {
     let config = vim_config::VimConfig::load(home.as_deref(), xdg.as_deref());
     let keymap = keymap::Keymap::new(config, home.as_deref());
     let result = (|| {
-        let _screen = Screen::enter()?;
+        let mut screen = Screen::enter()?;
         let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-        run(&mut terminal, App::new(backend, options.demo, keymap)?)
+        let picker = image_picker();
+        screen.clear_images = picker.protocol_type() == ProtocolType::Kitty;
+        let mut app = App::new(backend, options.demo, keymap)?;
+        app.set_image_picker(picker);
+        run(&mut terminal, app)
     })();
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,

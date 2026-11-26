@@ -1035,6 +1035,79 @@ mod tests {
     use BindingAction::*;
     use std::fs;
 
+    const VIM_ENTRY: &str = r#"" nnoremap badA j
+let mapleader = " " " leader applies to subsequent mappings
+let g:maplocalleader = 'xy'
+set number timeoutlen=400
+nnoremap <silent> <script> <nowait> <unique> <Leader>tn :tabn<CR>
+nmap <Leader>tp :tabp<CR>
+nnoremap <LocalLeader>h :wincmd h<CR>
+map <Leader>q :q<CR> | " nnoremap badB j
+nnoremap <Leader>l
+  \ :wincmd l<CR>
+nnoremap <Leader>q :write<CR>
+nnoremap <silent> <expr> badC j
+nnoremap <buffer> badD k
+nnoremap badE :call Something()<CR>
+nnoremap badF <Plug>(plugin)
+nnoremap <Bogus> j
+vnoremap badG j
+map! badH k
+let sample = "nnoremap badI j | nnoremap badJ j"
+nnoremap badK :echo "not an inline comment"<CR>
+function! Example()
+  nnoremap badL j
+endfunction
+let sample =<< trim END
+  nnoremap badM j
+END
+source not-read.vim
+"#;
+
+    const LUA_ENTRY: &str = r#"-- vim.keymap.set('n', 'badA', 'j')
+--[=[
+vim.keymap.set('n', 'badB', 'j')
+]=]
+local sample = [==[
+vim.keymap.set('n', 'badC', 'j')
+]==]
+local quoted = "vim.keymap.set(\"n\", \"badD\", \"j\")"
+require('not_read')
+local map = vim.keymap.set
+local km = vim.api.nvim_set_keymap
+vim.g.mapleader = ' '
+vim.g.maplocalleader = [[ab]]
+vim.opt.timeoutlen = 25
+vim.o.timeoutlen = 200
+map({ 'x', 'normal' }, '<Leader>q', [=[<cmd>quit<cr>]=], {
+  desc = "Quote: \"Quit\", plus ), } and end", meta = { 'buffer', true },
+})
+map('n', '<C-d>', '<C-d>zz')
+map('n', '<C-u>', '<C-u>zz')
+map('n', '\"', 'j')
+km('n', '<LocalLeader>l', '<cmd>wincmd l<cr>', { expr = false })
+vim.keymap.set('n', '<Leader>tn', ':tabnext 4<CR>')
+vim.api.nvim_set_keymap('n', 'zz', 'gT', {})
+map('n', '<Leader>q', '<cmd>buffers<cr>')
+map('!', 'badE', 'j')
+map({ 'x', 'v' }, 'badF', 'k')
+map('n', 'badG', 'j', { buffer = true })
+map('n', 'badH', 'j', { ['expr'] = true })
+map('n', 'badI', 'j', options)
+map('n', 'badJ', function()
+  if something then
+    vim.keymap.set('n', 'badK', 'j')
+  end
+  return (function(_, _) return 'x', 'y' end)(1, 2)
+end, { desc = 'an actual callback' })
+map('n', 'badL', 'g' .. 't')
+local setup = function()
+  vim.keymap.set('n', 'badM', 'j')
+end
+map = user_function
+map('n', 'badN', 'j')
+"#;
+
     fn binding(lhs: &str, action: BindingAction) -> (KeySeq, BindingAction) {
         (parse_keys(lhs, &[], &[]).unwrap(), action)
     }
@@ -1042,7 +1115,7 @@ mod tests {
     #[test]
     fn vimscript_fixture() {
         let mut parser = Parser::default();
-        parser.vim(include_str!("../fixtures/vim-entry.vim"));
+        parser.vim(VIM_ENTRY);
         let config = parser.config;
         assert_eq!(config.timeout_ms, 400);
         assert_eq!((config.warnings, config.ignored), (1, 8));
@@ -1061,7 +1134,7 @@ mod tests {
     #[test]
     fn lua_fixture() {
         let mut parser = Parser::default();
-        parser.lua(include_str!("../fixtures/vim-entry.lua"));
+        parser.lua(LUA_ENTRY);
         let config = parser.config;
         assert_eq!(config.timeout_ms, 200);
         assert_eq!((config.warnings, config.ignored), (0, 8));
@@ -1202,13 +1275,10 @@ mod tests {
     #[test]
     fn load_prefers_nvim_config_and_does_not_follow_includes() {
         let dir = TestDir::new();
-        dir.write(".vimrc", include_str!("../fixtures/vim-entry.vim"));
+        dir.write(".vimrc", VIM_ENTRY);
         dir.write("xdg/vim/vimrc", "nnoremap <Leader>bad :tabnext<CR>\n");
         dir.write("xdg/nvim/init.vim", "nnoremap <leader>q :tabn<CR>\n");
-        let init_lua = dir.write(
-            "xdg/nvim/init.lua",
-            include_str!("../fixtures/vim-entry.lua"),
-        );
+        let init_lua = dir.write("xdg/nvim/init.lua", LUA_ENTRY);
         dir.write("not-read.vim", "nnoremap err j\n");
         dir.write(
             "xdg/nvim/lua/not_read.lua",

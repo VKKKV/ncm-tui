@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     env, fs,
     future::Future,
     io::{self, Write},
@@ -305,6 +306,8 @@ pub struct NcmApi {
     queue: Vec<Track>,
     index: Option<usize>,
     user_id: Option<String>,
+    liked: HashSet<String>,
+    liked_loaded: bool,
     loaded_at: Option<Instant>,
 }
 
@@ -321,6 +324,8 @@ impl NcmApi {
             queue: Vec::new(),
             index: None,
             user_id: None,
+            liked: HashSet::new(),
+            liked_loaded: false,
             loaded_at: None,
         })
     }
@@ -333,6 +338,8 @@ impl NcmApi {
             queue: Vec::new(),
             index: None,
             user_id: None,
+            liked: HashSet::new(),
+            liked_loaded: false,
             loaded_at: None,
         }
     }
@@ -343,7 +350,12 @@ impl NcmApi {
 
     fn probe(&mut self) -> Result<BackendStatus, Error> {
         self.user_id = self.api.probe()?;
-        if self.user_id.is_none() {
+        if let Some(uid) = self.user_id.clone() {
+            if let Ok(ids) = self.api.liked_ids(&uid) {
+                self.liked = ids.into_iter().collect();
+                self.liked_loaded = true;
+            }
+        } else {
             self.api.register_anonymous()?;
         }
         Ok(BackendStatus::Ready)
@@ -423,8 +435,13 @@ impl NcmApi {
         let position = audio
             .duration
             .map_or(audio.position, |duration| audio.position.min(duration));
+        let liked = self
+            .liked_loaded
+            .then(|| self.current().map(|track| self.liked.contains(&track.id)))
+            .flatten();
         Ok(Playback {
             track: self.current().cloned(),
+            liked,
             playing: audio.playing,
             position,
             volume: audio.volume,

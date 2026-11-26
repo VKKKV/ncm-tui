@@ -1,10 +1,10 @@
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use super::theme::{BOLD, MUTED, RED, TEXT, clean, time};
-use super::{View, take_cols};
+use super::View;
+use super::theme::{BOLD, MUTED, RED, TEXT, clean, time, time_fixed};
 use crate::model::BackendStatus;
 
 fn backend(status: &BackendStatus) -> (&str, Style) {
@@ -19,25 +19,24 @@ fn backend(status: &BackendStatus) -> (&str, Style) {
 
 pub(super) fn top(frame: &mut Frame, area: Rect, status: &BackendStatus) {
     let (backend, style) = backend(status);
-    let device = Line::from(vec![Span::styled(backend, style)]);
-    let device_width = device.width() as u16;
-    if area.width <= device_width {
-        frame.render_widget(device, area);
-        return;
+    frame.render_widget(Line::from(vec![Span::styled(backend, style)]), area);
+}
+
+fn mode_style(mode: &str) -> Style {
+    match mode {
+        "MUSIC" => Style::new()
+            .fg(Color::Rgb(6, 6, 6))
+            .bg(Color::Rgb(255, 62, 62))
+            .add_modifier(Modifier::BOLD),
+        "NORMAL" => Style::new()
+            .fg(Color::Rgb(237, 237, 237))
+            .bg(Color::Rgb(34, 34, 34))
+            .add_modifier(Modifier::BOLD),
+        _ => Style::new()
+            .fg(Color::Rgb(6, 6, 6))
+            .bg(Color::Rgb(190, 150, 70))
+            .add_modifier(Modifier::BOLD),
     }
-    let (keys, device_area) = take_cols(area, area.width - device_width);
-    let mut spans = vec![Span::styled("KEYS  ", MUTED)];
-    for (key, meaning) in [
-        ("[j/k]", " ROW  "),
-        ("[h/l]", " PANE  "),
-        ("[/]", " SEARCH  "),
-        ("[?]", " ALL"),
-    ] {
-        spans.push(Span::styled(key, TEXT));
-        spans.push(Span::styled(meaning, MUTED));
-    }
-    frame.render_widget(Line::from(spans), keys);
-    frame.render_widget(device, device_area);
 }
 
 pub(super) fn bottom(frame: &mut Frame, area: Rect, view: &View<'_>) {
@@ -73,22 +72,24 @@ pub(super) fn bottom(frame: &mut Frame, area: Rect, view: &View<'_>) {
         .playback
         .track
         .as_ref()
-        .map_or("–:––".into(), |t| time(t.duration));
-    let pending = if view.pending { "  …" } else { "" };
+        .map_or_else(|| "–:––".into(), |t| time(t.duration));
+    let position = format!("{index:>2}/{length:<2}");
+    let position = format!("{position:<6}");
+    let raw_mode = clean(view.mode).to_ascii_uppercase();
+    let mode = format!("{raw_mode:<8}");
+    let pending = if view.pending { "·" } else { " " };
+    let total_label = format!("{total:<5}");
+    let clock = format!("{}/{}", time_fixed(view.elapsed, 5), total_label);
     let suffix = format!(
-        "  {playing}  {index}/{length}  {}/{total}  {}%  ? help",
-        time(view.elapsed),
+        "  {playing:<9}  {position}  {clock}  {:>3}%  ? help",
         view.playback.volume
     );
     let mut spans = vec![
-        Span::styled(
-            clean(view.mode),
-            RED.add_modifier(ratatui::style::Modifier::BOLD),
-        ),
+        Span::styled(mode, mode_style(&raw_mode)),
         Span::styled(pending, MUTED),
     ];
-    if area.width < 55 {
-        spans.push(Span::styled(format!("  {playing}  ? help"), MUTED));
+    if area.width < 60 {
+        spans.push(Span::styled(format!("  {playing:<9}  ? help"), MUTED));
     } else {
         spans.push(Span::styled(suffix, MUTED));
     }

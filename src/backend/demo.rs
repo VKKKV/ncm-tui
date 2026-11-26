@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{Backend, Error, Reply, Request, json};
 use crate::model::{Album, BackendStatus, Playback, Playlist, Track};
@@ -20,9 +20,39 @@ pub struct Demo {
 
 impl Default for Demo {
     fn default() -> Self {
-        let fixture: Value = serde_json::from_str(include_str!("../../fixtures/demo.json"))
-            .expect("valid bundled demo JSON");
-        let songs = json::tracks(&fixture).expect("demo tracks");
+        let songs = vec![
+            Track {
+                id: "demo-qingtian".into(),
+                title: "晴天".into(),
+                artist: "周杰伦".into(),
+                album: "叶惠美".into(),
+                album_id: "demo-album".into(),
+                duration: 269.0,
+                playable: true,
+                ..Track::default()
+            },
+            Track {
+                id: "demo-daoxiang".into(),
+                title: "稻香".into(),
+                artist: "周杰伦".into(),
+                album: "魔杰座".into(),
+                duration: 223.0,
+                playable: true,
+                ..Track::default()
+            },
+        ];
+        let lyrics = json!({
+            "demo-qingtian": [
+                {"at": 0.0, "text": "在窗边等风停"},
+                {"at": 78.0, "text": "光落在旧唱片上"},
+                {"at": 90.0, "text": "云影穿过街角"},
+                {"at": 101.0, "text": "把这个下午留给自己"}
+            ],
+            "demo-daoxiang": [
+                {"at": 0.0, "text": "顺着田间的小径回家"},
+                {"at": 12.0, "text": "暮色轻轻铺开"}
+            ]
+        });
         let has_song = !songs.is_empty();
         Self {
             queue: songs.clone(),
@@ -31,14 +61,18 @@ impl Default for Demo {
             position: 84.0,
             volume: 100,
             songs,
-            playlists: json::playlists(&fixture).expect("demo playlists"),
+            playlists: vec![Playlist {
+                id: "demo-favorites".into(),
+                title: "Demo Favorites".into(),
+                cover: None,
+            }],
             albums: vec![Album {
                 id: "demo-album".into(),
                 title: "叶惠美".into(),
                 artist: "周杰伦".into(),
                 cover: None,
             }],
-            lyrics: fixture["lyrics"].clone(),
+            lyrics,
             updated: Instant::now(),
         }
     }
@@ -52,6 +86,7 @@ impl Demo {
     fn playback(&self) -> Playback {
         Playback {
             track: self.current().cloned(),
+            liked: None,
             playing: self.playing,
             position: self.position,
             volume: self.volume,
