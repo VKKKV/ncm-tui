@@ -144,10 +144,11 @@ pub(super) fn rows(frame: &mut Frame, area: Rect, view: &View<'_>, empty: &str) 
         .min(view.rows.len().saturating_sub(height));
     let columns = area.width;
     let has_heart = columns >= 16 && view.rows.iter().any(|item| item.liked.is_some());
+    let heart_width = if has_heart { 2 } else { 0 };
     let has_duration = view.rows.iter().any(|item| item.duration.is_some());
     let duration_width = if columns >= 20 && has_duration { 7 } else { 0 };
     let detail_width = if columns >= 32 {
-        (columns - duration_width) / 2
+        (columns - duration_width - heart_width) / 2
     } else {
         0
     };
@@ -174,50 +175,46 @@ pub(super) fn rows(frame: &mut Frame, area: Rect, view: &View<'_>, empty: &str) 
         let marker = if focused { "▌" } else { " " };
         let marker_style = if focused { RED } else { style };
         let state = if item.current {
-            "▶"
+            ">"
         } else if !item.playable {
-            "×"
+            "x"
         } else {
             " "
         };
-        let (title, rest) = take_cols(row_area, columns - detail_width - duration_width);
-        let (detail, duration) = take_cols(rest, detail_width);
+        let (title, rest) = take_cols(
+            row_area,
+            columns - detail_width - heart_width - duration_width,
+        );
+        let (detail, rest) = take_cols(rest, detail_width);
+        let (heart_area, duration) = take_cols(rest, heart_width);
         let (marker_col, title_rest) = take_cols(title, 1);
         let (state_col, title_rest) = take_cols(title_rest, 1);
-        let (heart_col, title_rest) = if has_heart {
-            take_cols(title_rest, 1)
-        } else {
-            (Rect::default(), title_rest)
-        };
         let (_, title_text) = take_cols(title_rest, 1);
         let secondary = if focused {
             MUTED.add_modifier(Modifier::BOLD)
         } else {
             MUTED
         };
-        let title_gap = usize::from(detail_width > 0);
+        let title_gap = usize::from(detail_width > 0 || heart_width > 0 || duration_width > 0);
         let title_max = usize::from(title_text.width).saturating_sub(title_gap);
         let detail_gap = usize::from(
-            duration_width > 0
-                && item.duration.is_some_and(|seconds| {
-                    time(seconds).chars().count() >= usize::from(duration_width)
-                }),
+            heart_width > 0
+                || (duration_width > 0
+                    && item.duration.is_some_and(|seconds| {
+                        time(seconds).chars().count() >= usize::from(duration_width)
+                    })),
         );
         let detail_max = usize::from(detail.width).saturating_sub(detail_gap);
         frame.render_widget(Line::styled(marker, marker_style), marker_col);
         frame.render_widget(Line::styled(state, style), state_col);
-        if has_heart {
-            let (heart, heart_style) = match item.liked {
-                Some(true) => ("♥", RED),
-                _ => (" ", style),
-            };
-            frame.render_widget(Line::styled(heart, heart_style), heart_col);
-        }
         frame.render_widget(Line::styled(fit(&item.title, title_max), style), title_text);
         frame.render_widget(
             Line::styled(fit(&item.detail, detail_max), secondary),
             detail,
         );
+        if has_heart && item.liked == Some(true) {
+            frame.render_widget(Line::styled("♥", RED), heart_area);
+        }
         if let Some(seconds) = item.duration {
             frame.render_widget(
                 Line::styled(time(seconds), secondary).alignment(Alignment::Right),
