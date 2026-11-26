@@ -47,9 +47,8 @@ pub enum BackendStatus {
     #[default]
     Checking,
     Ready,
-    Demo,
     Setup(String),
     Error(String),
 }
 
-pub const SETUP_COMMANDS: [&str; 3] = ["ncm-tui --login", "mpv --version", "ncm-tui --demo"];
+pub const SETUP_COMMANDS: [&str; 2] = ["ncm-tui --login", "mpv --version"];

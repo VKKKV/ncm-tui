@@ -17,7 +17,7 @@ use std::{
 };
 
 use app::App;
-use backend::{Backend, demo::Demo, ncm_api::NcmApi};
+use backend::{Backend, ncm_api::NcmApi};
 use crossterm::{
     event::{self, DisableBracketedPaste, EnableBracketedPaste, Event},
     execute,
@@ -26,14 +26,12 @@ use crossterm::{
 use ratatui::{Terminal, backend::CrosstermBackend};
 use ratatui_image::picker::{Picker, ProtocolType};
 
-const USAGE: &str = "Usage: ncm-tui [--demo] [--login] [--import-session <path>]\n\
+const USAGE: &str = "Usage: ncm-tui [--login] [--import-session <path>]\n\
     --login                  scan a NetEase QR code and save the session cookie.\n\
-    --import-session <path>  import a CNMPlayer TOML session or a plain cookie file.\n\
-    --demo                   run with bundled offline data.";
+    --import-session <path>  import a CNMPlayer TOML session or a plain cookie file.";
 
 #[derive(Default)]
 struct Args {
-    demo: bool,
     login: bool,
     import_session: Option<OsString>,
 }
@@ -44,7 +42,6 @@ impl Args {
         let mut args = args;
         while let Some(arg) = args.next() {
             match arg.to_str() {
-                Some("--demo") => options.demo = true,
                 Some("--login") => options.login = true,
                 Some("--import-session") => {
                     options.import_session = Some(
@@ -196,15 +193,11 @@ fn main() -> std::process::ExitCode {
             }
         };
     }
-    let backend: Box<dyn Backend> = if options.demo {
-        Box::new(Demo::default())
-    } else {
-        match NcmApi::new() {
-            Ok(api) => Box::new(api),
-            Err(error) => {
-                eprintln!("ncm-tui: {error}");
-                return std::process::ExitCode::FAILURE;
-            }
+    let backend: Box<dyn Backend> = match NcmApi::new() {
+        Ok(api) => Box::new(api),
+        Err(error) => {
+            eprintln!("ncm-tui: {error}");
+            return std::process::ExitCode::FAILURE;
         }
     };
     let read_path = |name| {
@@ -221,7 +214,7 @@ fn main() -> std::process::ExitCode {
         let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
         let picker = image_picker();
         screen.clear_images = picker.protocol_type() == ProtocolType::Kitty;
-        let mut app = App::new(backend, options.demo, keymap)?;
+        let mut app = App::new(backend, keymap)?;
         app.set_image_picker(picker);
         run(&mut terminal, app)
     })();

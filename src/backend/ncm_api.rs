@@ -941,9 +941,9 @@ mod tests {
 
     #[test]
     fn parses_cookie_from_cnmplayer_toml_and_plain_text() {
-        let toml = "cookie = \"MUSIC_U=demo; __csrf=csrf\"\nupdated_at = 1\n";
-        assert_eq!(cookie_from_text(toml), "MUSIC_U=demo; __csrf=csrf");
-        assert_eq!(cookie_from_text("MUSIC_U=demo\n"), "MUSIC_U=demo");
+        let toml = "cookie = \"MUSIC_U=test; __csrf=csrf\"\nupdated_at = 1\n";
+        assert_eq!(cookie_from_text(toml), "MUSIC_U=test; __csrf=csrf");
+        assert_eq!(cookie_from_text("MUSIC_U=test\n"), "MUSIC_U=test");
     }
 
     #[test]

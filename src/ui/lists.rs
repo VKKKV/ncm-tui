@@ -125,7 +125,7 @@ pub(super) fn setup(frame: &mut Frame, area: Rect, view: &View<'_>) {
         MUTED,
     ));
     lines.push(Line::styled(
-        "Login uses a QR code. mpv is required for playback. Use --demo offline.",
+        "Login uses a QR code. mpv is required for playback.",
         MUTED,
     ));
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), notes);

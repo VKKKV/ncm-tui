@@ -17,7 +17,7 @@ fn view(playback: &Playback) -> View<'_> {
         rail_focused: false,
         mode: "NORMAL",
         editor: None,
-        status: &BackendStatus::Demo,
+        status: &BackendStatus::Ready,
         playback,
         elapsed: 84.0,
         lyrics: &[],
@@ -87,7 +87,7 @@ fn wide_frame_shows_playback_and_repeatable_truecolor_covers() {
     view.playlist_title = Some("Favorites");
     view.pending = true;
     let screen = snapshot(120, 36, &view);
-    assert!(line(&screen, 0, 0, 120).starts_with("demo"));
+    assert!(line(&screen, 0, 0, 120).starts_with("ncm-api"));
     assert!(!line(&screen, 0, 0, 120).contains("KEYS"));
     assert!(line(&screen, 2, 0, 22).contains("now"));
     assert!(!line(&screen, 2, 0, 22).contains("─"));
@@ -240,10 +240,10 @@ fn help_with_defaults_shows_no_config_and_keeps_narrow_setup_visible() {
     let mut view = view(&playback);
     view.tab = 4;
     let wide = snapshot(120, 36, &view);
-    assert_eq!(line(&wide, 21, 53, 32).trim_end(), "VIM KEYMAP");
-    assert_eq!(line(&wide, 22, 53, 32).trim_end(), "timeout 300 ms");
+    assert_eq!(line(&wide, 20, 53, 32).trim_end(), "VIM KEYMAP");
+    assert_eq!(line(&wide, 21, 53, 32).trim_end(), "timeout 300 ms");
     assert_eq!(
-        line(&wide, 23, 53, 32).trim_end(),
+        line(&wide, 22, 53, 32).trim_end(),
         "defaults / no config found"
     );
     assert_eq!(help_max_offset(view.vim_keymap, 36, 120), 0);
@@ -273,7 +273,7 @@ fn help_with_vim_config_shows_sources_and_bindings_in_wide_layout() {
     view.tab = 4;
     view.vim_keymap = &keymap;
     let screen = snapshot(120, 36, &view);
-    for (y, expected) in (21..).zip([
+    for (y, expected) in (20..).zip([
         "VIM KEYMAP",
         "~/.vimrc",
         "~/.config/nvim/init.lua",

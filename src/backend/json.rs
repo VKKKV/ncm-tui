@@ -324,14 +324,14 @@ mod tests {
 
     #[test]
     fn parses_track_ids_and_playlists_from_inline_json() {
-        let demo: Value = serde_json::json!({
-            "songs": [{"encryptedId": "demo-qingtian", "originalId": "186016", "name": "晴天"}],
-            "playlists": [{"encryptedId": "demo-favorites", "originalId": "1", "name": "Demo Favorites"}]
+        let sample: Value = serde_json::json!({
+            "songs": [{"encryptedId": "sample-a", "originalId": "186016", "name": "晴天"}],
+            "playlists": [{"encryptedId": "sample-list", "originalId": "1", "name": "Sample Playlist"}]
         });
-        let demo_tracks = tracks(&demo).unwrap();
-        assert_eq!(demo_tracks[0].id, "demo-qingtian");
-        let demo_lists = playlists(&demo).unwrap();
-        assert_eq!(demo_lists[0].id, "demo-favorites");
+        let sample_tracks = tracks(&sample).unwrap();
+        assert_eq!(sample_tracks[0].id, "sample-a");
+        let sample_lists = playlists(&sample).unwrap();
+        assert_eq!(sample_lists[0].id, "sample-list");
 
         let search: Value = serde_json::from_str(
             r#"{

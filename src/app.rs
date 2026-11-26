@@ -224,7 +224,6 @@ pub struct App {
     pub quit: bool,
     status: BackendStatus,
     probed: bool,
-    demo: bool,
     setup: bool,
     playback: Playback,
     sampled: Instant,
@@ -267,7 +266,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(mut backend: Box<dyn Backend>, demo: bool, keymap: Keymap) -> io::Result<Self> {
+    pub fn new(mut backend: Box<dyn Backend>, keymap: Keymap) -> io::Result<Self> {
         let (send, requests) = mpsc::channel::<Work>();
         let (answers, recv) = mpsc::channel();
         let worker_done = Arc::new((Mutex::new(false), Condvar::new()));
@@ -300,7 +299,6 @@ impl App {
             quit: false,
             status: BackendStatus::Checking,
             probed: false,
-            demo,
             setup: false,
             playback: Playback::default(),
             sampled: now,
@@ -447,7 +445,7 @@ impl App {
         if !self.in_flight && self.send.is_some() {
             let work = self.jobs.pop_front().or_else(|| {
                 (now >= self.next_poll
-                    && (self.probed || self.demo)
+                    && self.probed
                     && !matches!(
                         self.status,
                         BackendStatus::Setup(_) | BackendStatus::Checking
@@ -1040,8 +1038,7 @@ impl App {
         if changed_track || self.playback.queue_len != playback.queue_len {
             self.enqueue(Request::Queue, 0);
         }
-        if !self.demo
-            && self.probed
+        if self.probed
             && matches!(
                 self.status,
                 BackendStatus::Error(_) | BackendStatus::Checking
@@ -1244,9 +1241,6 @@ impl App {
     }
 
     fn update_art(&mut self) {
-        if self.demo {
-            return;
-        }
         let url = self.playback.track.as_ref().and_then(|track| {
             track.cover.as_deref().or_else(|| {
                 self.known_songs
@@ -1321,8 +1315,7 @@ impl App {
     }
 
     fn maybe_autoplay_daily(&mut self) {
-        if self.demo
-            || self.daily_autoplay_done
+        if self.daily_autoplay_done
             || !self.daily_gate.should_play()
             || !matches!(self.status, BackendStatus::Ready)
         {
@@ -1992,7 +1985,19 @@ fn album_row(album: &Album) -> Row {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::demo::Demo;
+
+    struct TestBackend;
+
+    impl Backend for TestBackend {
+        fn call(&mut self, request: &Request) -> Result<Reply, Error> {
+            Ok(match request {
+                Request::Probe => Reply::Status(BackendStatus::Ready),
+                Request::State => Reply::State(Playback::default()),
+                Request::Queue => Reply::Tracks(Vec::new()),
+                _ => Reply::Ack,
+            })
+        }
+    }
 
     #[test]
     fn config_loads_and_drives_tabs_and_help() {
@@ -2032,12 +2037,7 @@ mod tests {
         )
         .unwrap();
         let config = VimConfig::load(Some(&home.0), None);
-        let mut app = App::new(
-            Box::new(Demo::default()),
-            true,
-            Keymap::new(config, Some(&home.0)),
-        )
-        .unwrap();
+        let mut app = App::new(Box::new(TestBackend), Keymap::new(config, Some(&home.0))).unwrap();
         let keys = |app: &mut App, keys: &str| {
             for ch in keys.chars() {
                 app.key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
@@ -2079,7 +2079,7 @@ mod tests {
 
     #[test]
     fn progress_advances_only_while_playing_and_stops_at_duration() {
-        let mut app = App::new(Box::new(Demo::default()), true, Keymap::default()).unwrap();
+        let mut app = App::new(Box::new(TestBackend), Keymap::default()).unwrap();
         let now = Instant::now();
         app.update_playback(
             Playback {
@@ -2102,7 +2102,7 @@ mod tests {
 
     #[test]
     fn title_only_state_recovers_metadata_for_the_track_just_played() {
-        let mut app = App::new(Box::new(Demo::default()), true, Keymap::default()).unwrap();
+        let mut app = App::new(Box::new(TestBackend), Keymap::default()).unwrap();
         let now = Instant::now();
         let played = Track {
             id: "song-id".into(),
@@ -2148,7 +2148,7 @@ mod tests {
 
     #[test]
     fn lyrics_follow_track_changes_and_ignore_old_replies() {
-        let mut app = App::new(Box::new(Demo::default()), true, Keymap::default()).unwrap();
+        let mut app = App::new(Box::new(TestBackend), Keymap::default()).unwrap();
         let now = Instant::now();
         let state = |id: &str| Playback {
             track: Some(Track {
@@ -2201,7 +2201,7 @@ mod tests {
         ));
         fs::create_dir(&dir).unwrap();
         let marker = dir.join("last-daily");
-        let mut app = App::new(Box::new(Demo::default()), false, Keymap::default()).unwrap();
+        let mut app = App::new(Box::new(TestBackend), Keymap::default()).unwrap();
         app.status = BackendStatus::Ready;
         app.daily_gate = DailyGate::at(marker.clone(), "2026-11-25".into());
         app.maybe_autoplay_daily();
@@ -2259,7 +2259,7 @@ mod tests {
 
     #[test]
     fn finished_daily_chain_starts_liked_playlist_in_shuffle_mode() {
-        let mut app = App::new(Box::new(Demo::default()), true, Keymap::default()).unwrap();
+        let mut app = App::new(Box::new(TestBackend), Keymap::default()).unwrap();
         let daily = Track {
             id: "daily-a".into(),
             title: "Daily A".into(),
@@ -2407,7 +2407,7 @@ mod tests {
 
     #[test]
     fn lists_sections_map_to_forced_playback_requests() {
-        let mut app = App::new(Box::new(Demo::default()), true, Keymap::default()).unwrap();
+        let mut app = App::new(Box::new(TestBackend), Keymap::default()).unwrap();
         app.daily = vec![Track {
             id: "day".into(),
             title: "Day".into(),
@@ -2474,7 +2474,7 @@ mod tests {
 
     #[test]
     fn current_album_opens_tracks_and_can_be_favorited() {
-        let mut app = App::new(Box::new(Demo::default()), true, Keymap::default()).unwrap();
+        let mut app = App::new(Box::new(TestBackend), Keymap::default()).unwrap();
         app.playback.track = Some(Track {
             id: "song".into(),
             title: "Song".into(),
@@ -2550,7 +2550,7 @@ mod tests {
 
     #[test]
     fn stalled_progress_pauses_for_buffering_and_resumes_after_recovery() {
-        let mut app = App::new(Box::new(Demo::default()), true, Keymap::default()).unwrap();
+        let mut app = App::new(Box::new(TestBackend), Keymap::default()).unwrap();
         let now = Instant::now();
         let track = Track {
             id: "song".into(),
@@ -2612,7 +2612,7 @@ mod tests {
 
     #[test]
     fn transient_state_failure_pauses_playing_audio() {
-        let mut app = App::new(Box::new(Demo::default()), true, Keymap::default()).unwrap();
+        let mut app = App::new(Box::new(TestBackend), Keymap::default()).unwrap();
         app.playback = Playback {
             track: Some(Track {
                 id: "song".into(),
@@ -2645,7 +2645,7 @@ mod tests {
     fn music_mode_routes_direction_keys_to_playback_and_esc_returns() {
         use crossterm::event::{KeyCode, KeyModifiers};
 
-        let mut app = App::new(Box::new(Demo::default()), true, Keymap::default()).unwrap();
+        let mut app = App::new(Box::new(TestBackend), Keymap::default()).unwrap();
         let key = |app: &mut App, code| {
             app.key(KeyEvent::new(code, KeyModifiers::NONE));
         };
@@ -2671,7 +2671,7 @@ mod tests {
 
     #[test]
     fn clear_and_stop_cancel_daily_chain_shuffle_and_buffering() {
-        let mut app = App::new(Box::new(Demo::default()), true, Keymap::default()).unwrap();
+        let mut app = App::new(Box::new(TestBackend), Keymap::default()).unwrap();
         let now = Instant::now();
         let track = Track {
             id: "day-1".into(),
@@ -2750,7 +2750,7 @@ mod tests {
 
     #[test]
     fn stale_flow_and_album_replies_are_ignored_and_shuffle_handles_next_and_error() {
-        let mut app = App::new(Box::new(Demo::default()), true, Keymap::default()).unwrap();
+        let mut app = App::new(Box::new(TestBackend), Keymap::default()).unwrap();
         let now = Instant::now();
         app.command("daily");
         let stale_daily_gen = match app.flow {
@@ -2900,7 +2900,7 @@ mod tests {
 
     #[test]
     fn startup_probe_error_persists_until_reprobed_and_playlist_search_clears_slot_4() {
-        let mut app = App::new(Box::new(Demo::default()), false, Keymap::default()).unwrap();
+        let mut app = App::new(Box::new(TestBackend), Keymap::default()).unwrap();
         let now = Instant::now();
         app.failure(&Request::Probe, 0, Error::Timeout("probe".into()), now);
         assert!(matches!(app.status, BackendStatus::Error(_)));
@@ -2953,7 +2953,7 @@ mod tests {
         impl Backend for FlagBackend {
             fn call(&mut self, request: &Request) -> Result<Reply, Error> {
                 match request {
-                    Request::Probe => Ok(Reply::Status(BackendStatus::Demo)),
+                    Request::Probe => Ok(Reply::Status(BackendStatus::Ready)),
                     _ => Ok(Reply::Ack),
                 }
             }
@@ -2967,7 +2967,6 @@ mod tests {
         let dropped = Arc::new(AtomicBool::new(false));
         let app = App::new(
             Box::new(FlagBackend(Arc::clone(&dropped))),
-            true,
             Keymap::default(),
         )
         .unwrap();
@@ -2977,7 +2976,7 @@ mod tests {
 
     #[test]
     fn setup_resets_state_blocks_playback_actions_and_esc_closes_setup_overlay() {
-        let mut app = App::new(Box::new(Demo::default()), false, Keymap::default()).unwrap();
+        let mut app = App::new(Box::new(TestBackend), Keymap::default()).unwrap();
         app.daily = vec![Track {
             id: "day".into(),
             title: "Day".into(),

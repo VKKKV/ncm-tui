@@ -1,4 +1,3 @@
-pub mod demo;
 mod json;
 pub mod ncm_api;
 mod player;
