@@ -1,12 +1,45 @@
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui_image::picker::Picker;
 
-use super::theme::{BG, BOLD, MUTED, RED, RULE, TEXT, clean, time};
+use super::theme::{BG, BG_RGB, BOLD, MUTED, RED, TEXT, clean, time};
 use super::{TrackOverlay, cover, take_cols, take_rows};
+
+fn dim_channel(channel: u8, base: u8) -> u8 {
+    ((u16::from(channel) * 2 + u16::from(base) * 3) / 5) as u8
+}
+
+fn dim_color(color: Color) -> Color {
+    match color {
+        Color::Rgb(r, g, b) => Color::Rgb(
+            dim_channel(r, BG_RGB.0),
+            dim_channel(g, BG_RGB.1),
+            dim_channel(b, BG_RGB.2),
+        ),
+        other => other,
+    }
+}
+
+fn dim(frame: &mut Frame, area: Rect) {
+    let buf = frame.buffer_mut();
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            if let Some(cell) = buf.cell_mut((x, y))
+                && !cell.skip
+            {
+                if !matches!(cell.fg, Color::Rgb(..)) {
+                    cell.modifier.insert(Modifier::DIM);
+                }
+                cell.modifier.remove(Modifier::BOLD);
+                cell.fg = dim_color(cell.fg);
+                cell.bg = dim_color(cell.bg);
+            }
+        }
+    }
+}
 
 pub(super) fn bounds(area: Rect, max_width: u16, max_height: u16) -> Rect {
     let width = max_width.min(area.width.saturating_sub(2));
@@ -31,10 +64,11 @@ pub(super) fn centered(
     if rect.width < 12 || rect.height < 6 {
         return None;
     }
+    dim(frame, area);
     frame.render_widget(Clear, rect);
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(RULE)
+        .border_style(MUTED)
         .style(Style::new().bg(BG))
         .title(Line::styled(title.to_owned(), BOLD))
         .title_bottom(Line::styled(footer.to_owned(), MUTED).alignment(Alignment::Right));
@@ -47,10 +81,6 @@ pub(super) fn centered(
     } else {
         Some(inner)
     }
-}
-
-pub(super) fn track_info_bounds(area: Rect) -> Rect {
-    bounds(area, 72, 20)
 }
 
 pub(super) fn track_info(

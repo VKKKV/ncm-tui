@@ -3,7 +3,8 @@ use std::borrow::Cow;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
-pub(super) const BG: Color = Color::Rgb(6, 6, 6);
+pub(super) const BG_RGB: (u8, u8, u8) = (6, 6, 6);
+pub(super) const BG: Color = Color::Rgb(BG_RGB.0, BG_RGB.1, BG_RGB.2);
 pub(super) const ACCENT: Color = Color::Rgb(255, 62, 62);
 pub(super) const TEXT: Style = Style::new().fg(Color::Rgb(237, 237, 237));
 pub(super) const MUTED: Style = Style::new().fg(Color::Rgb(125, 125, 125));

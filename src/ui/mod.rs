@@ -239,17 +239,7 @@ pub fn draw(frame: &mut Frame, view: &View<'_>) {
     }
     frame.render_widget(rule, screen.rule);
     tabs::draw(frame, screen.rail, view, area.width < HORIZONTAL);
-    let overlay_blocks_sidebar = view.track_overlay.is_some()
-        && view.image_picker.is_some_and(|picker| {
-            matches!(
-                picker.protocol_type(),
-                ratatui_image::picker::ProtocolType::Kitty
-                    | ratatui_image::picker::ProtocolType::Sixel
-                    | ratatui_image::picker::ProtocolType::Iterm2
-            )
-        })
-        && overlay::track_info_bounds(area).intersects(screen.covers);
-    if !overlay_blocks_sidebar {
+    if view.track_overlay.is_none() {
         cover::sidebar(frame, screen.covers, area.width >= WIDE, view);
     }
     status::bottom(frame, screen.bottom, view);

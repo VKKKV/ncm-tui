@@ -188,7 +188,7 @@ impl Drop for CoverHub {
 pub struct Art {
     image: DynamicImage,
     thumbnail: RgbImage,
-    rendered: Mutex<Option<Rendered>>,
+    rendered: Mutex<Vec<Rendered>>,
 }
 
 struct Rendered {
@@ -225,21 +225,28 @@ impl Art {
         let Ok(mut rendered) = self.rendered.lock() else {
             return false;
         };
-        if rendered
-            .as_ref()
-            .is_none_or(|state| state.width != area.width || state.height != area.height)
-        {
+        let pos = rendered
+            .iter()
+            .position(|state| state.width == area.width && state.height == area.height);
+        let index = if let Some(pos) = pos {
+            pos
+        } else {
             let Ok(protocol) = picker.new_protocol(self.image.clone(), area, Resize::Fit(None))
             else {
                 return false;
             };
-            *rendered = Some(Rendered {
-                width: area.width,
-                height: area.height,
-                protocol,
-            });
-        }
-        let Some(state) = rendered.as_ref() else {
+            rendered.insert(
+                0,
+                Rendered {
+                    width: area.width,
+                    height: area.height,
+                    protocol,
+                },
+            );
+            rendered.truncate(4);
+            0
+        };
+        let Some(state) = rendered.get(index) else {
             return false;
         };
         let size = state.protocol.area();
@@ -305,6 +312,6 @@ fn decode(bytes: &[u8]) -> Result<Art, Box<dyn Error + Send + Sync>> {
     Ok(Art {
         image,
         thumbnail,
-        rendered: Mutex::new(None),
+        rendered: Mutex::new(Vec::new()),
     })
 }

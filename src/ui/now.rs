@@ -50,7 +50,7 @@ pub(super) fn header(
     }
     let (_, remaining) = take_rows(area, 3);
     let (picture, remaining) = take_rows(remaining, cover_height);
-    if cover_height > 0 && view.playback.track.is_some() {
+    if cover_height > 0 && view.playback.track.is_some() && view.track_overlay.is_none() {
         cover::picture(frame, picture, view.album_art, title, view.image_picker);
     }
     frame.render_widget(rule(area.width), row(remaining, 0));
