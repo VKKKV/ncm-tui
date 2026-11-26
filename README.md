@@ -179,7 +179,9 @@ albums, lyrics, and stream URLs. It is pinned to `0.1.0`; the legacy
 `song_url` endpoint is used because `song_url_v1` currently fails with
 `Invalid parameter` in this setup. Playback is owned by the TUI through
 `mpv`'s JSON IPC socket. The selected track's URL is resolved on demand, so
-starting a queue does not resolve every track in advance.
+starting a queue does not resolve every track in advance. `mpv` is launched
+headless with `--no-video`, `--audio-display=no`, `--load-scripts=no`, and
+`--force-window=no`, so user visualizer scripts do not open a separate window.
 
 Without a login, account-bound lists are empty. After `--login`, the app reads
 the account ID from the session and exposes the liked playlist as `Liked Songs`

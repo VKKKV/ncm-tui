@@ -57,8 +57,11 @@ cargo build --release
 ./target/release/ncm-tui
 ```
 
-`mpv` is the only external playback process. Linux audio uses its normal output;
-tests can use `NCM_TUI_MPV_AO=null` to avoid sound.
+`mpv` is the only external playback process. It is launched headless with
+`--no-video`, `--audio-display=no`, `--load-scripts=no`, and
+`--force-window=no`, so a user's mpv visualizer scripts cannot create a
+separate window. Linux audio uses its normal output; tests can use
+`NCM_TUI_MPV_AO=null` to avoid sound.
 
 ## Screen geometry
 

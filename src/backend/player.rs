@@ -17,6 +17,17 @@ use super::Error;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(4);
+const HEADLESS_ARGS: &[&str] = &[
+    "--no-video",
+    "--no-terminal",
+    "--audio-display=no",
+    "--load-scripts=no",
+    "--force-window=no",
+    "--idle=yes",
+    "--keep-open=no",
+    "--really-quiet",
+    "--volume=100",
+];
 
 #[derive(Debug, Clone, Default)]
 pub struct AudioState {
@@ -107,15 +118,7 @@ impl Mpv {
             .unwrap_or_else(|| "mpv".into());
         let mut command = Command::new(binary);
         command
-            .args([
-                "--no-video",
-                "--no-terminal",
-                "--force-window=no",
-                "--idle=yes",
-                "--keep-open=no",
-                "--really-quiet",
-                "--volume=100",
-            ])
+            .args(HEADLESS_ARGS)
             .arg(format!("--input-ipc-server={}", self.socket.display()))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -378,6 +381,21 @@ mod tests {
     impl Drop for TestDir {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn headless_mpv_args_disable_windows_cover_art_and_user_scripts() {
+        for required in [
+            "--no-video",
+            "--audio-display=no",
+            "--load-scripts=no",
+            "--force-window=no",
+        ] {
+            assert!(
+                HEADLESS_ARGS.contains(&required),
+                "missing headless mpv argument: {required}"
+            );
         }
     }
 
