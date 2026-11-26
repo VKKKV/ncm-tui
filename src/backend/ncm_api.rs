@@ -718,7 +718,13 @@ impl Backend for NcmApi {
                     let Some(index) = self.next_index() else {
                         break;
                     };
-                    self.play_index(index)?;
+                    match self.play_index(index) {
+                        Ok(()) => {}
+                        Err(Error::InvalidRequest(_) | Error::InvalidResponse(_)) => {
+                            self.index = Some(index);
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
                 Ok(Reply::Ack)
             }
