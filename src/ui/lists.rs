@@ -12,7 +12,7 @@ use crate::keymap::KeymapHelp;
 use crate::model::{BackendStatus, SETUP_COMMANDS};
 
 pub(super) fn draw(frame: &mut Frame, area: Rect, view: &View<'_>) {
-    let (header, items) = take_rows(area, 1);
+    let (header, mut items) = take_rows(area, 1);
     let album_view = view.lists_title;
     let (label, hint, empty) = match view.tab {
         1 => ("SEARCH", "[/] search songs", "No results"),
@@ -46,6 +46,14 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, view: &View<'_>) {
         spans.push(Span::styled(hint, MUTED));
     }
     frame.render_widget(Line::from(spans), header);
+    if let Some(notice) = view.notice {
+        let (banner, rest) = take_rows(items, 1);
+        frame.render_widget(
+            Paragraph::new(Line::styled(clean(notice), RED)).wrap(Wrap { trim: true }),
+            banner,
+        );
+        items = rest;
+    }
     if view.notice.is_none() || !view.rows.is_empty() {
         rows(frame, items, view, empty);
     }
@@ -197,10 +205,10 @@ const KEYMAP: &[&str] = &[
     "OPEN    Enter · A album · Esc back",
     "SEARCH  / jump lyrics/list · 2 songs",
     "PLAY    Space · [ ] · ←/→ · +/− · {n}",
-    "MUSIC   i/a · hjkl · H/L · Space",
+    "MUSIC   i/a enter · h/l prev/next · j/k volume · H/L seek · Space play · Esc exit",
     "LISTS   d daily · u favorites · r refresh · f like · F album",
     "QUEUE   Ctrl-a append · D remove · J/K move · x clear",
-    "EDITOR  Ctrl-u/w/a/e/k · Up/Down · Tab · q/Ctrl-c quit",
+    "EDITOR  Ctrl-u/w/a/e/k · Up/Down · Tab · Esc cancel · Ctrl-c quit",
 ];
 
 const COMMANDS: &[&str] = &[
@@ -326,25 +334,60 @@ pub(super) fn wrap_rows(lines: Vec<Line<'_>>, width: u16) -> Vec<Line<'_>> {
                 (size <= width).then_some((grapheme.symbol, size))
             })
             .collect();
+        let source: String = line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        let head: String = source.chars().take(8).collect();
+        let indent = if head.chars().count() == 8
+            && head.ends_with(' ')
+            && head.starts_with(|c: char| c.is_ascii_uppercase())
+        {
+            8
+        } else {
+            0
+        };
         let mut start = 0;
+        let mut first = true;
         while start < graphemes.len() {
+            let limit = if first {
+                width
+            } else {
+                width.saturating_sub(indent)
+            };
             let mut end = start;
             let mut cells = 0;
             while end < graphemes.len() {
                 let size = graphemes[end].1;
-                if cells + size > width {
+                if cells + size > limit {
                     break;
                 }
                 cells += size;
                 end += 1;
             }
             if end == graphemes.len() {
-                rows.push(join_graphemes(&graphemes[start..end], line.style));
+                let mut row = join_graphemes(&graphemes[start..end], line.style);
+                if !first && indent > 0 {
+                    row.spans
+                        .insert(0, Span::styled(" ".repeat(indent), line.style));
+                }
+                rows.push(row);
                 break;
             }
             let (slice_end, next_start) = find_wrap_break(&graphemes, start, end);
-            rows.push(join_graphemes(&graphemes[start..slice_end], line.style));
-            start = next_start;
+            let mut row = join_graphemes(&graphemes[start..slice_end], line.style);
+            if !first && indent > 0 {
+                row.spans
+                    .insert(0, Span::styled(" ".repeat(indent), line.style));
+            }
+            rows.push(row);
+            start = if next_start <= start {
+                end.max(start + 1)
+            } else {
+                next_start
+            };
+            first = false;
         }
     }
     rows

@@ -108,11 +108,17 @@ impl Screen {
     }
 }
 
-fn center_sections(area: Rect, inline_cover: bool, list: bool) -> (Rect, Rect, u16) {
-    let cover = if inline_cover && !list && area.width >= 8 {
+fn center_sections(
+    area: Rect,
+    inline_cover: bool,
+    list: bool,
+    has_track: bool,
+) -> (Rect, Rect, u16) {
+    let cover = if inline_cover && has_track && !list && area.width >= 8 {
         let available = area.height.saturating_sub(NOW_HEADER + 2);
-        if available >= 3 {
-            available.min(INLINE_COVER)
+        let max_cover = area.height.saturating_sub(NOW_HEADER + 6);
+        if max_cover >= 3 {
+            available.min(INLINE_COVER).min(max_cover)
         } else {
             0
         }
@@ -134,7 +140,7 @@ pub fn page_size(height: u16, width: u16) -> usize {
         return 0;
     }
     let screen = Screen::new(Rect::new(0, 0, width, height));
-    let (_, body, _) = center_sections(screen.center, screen.covers.is_empty(), true);
+    let (_, body, _) = center_sections(screen.center, screen.covers.is_empty(), true, false);
     usize::from(body.height.saturating_sub(1))
 }
 
@@ -181,8 +187,15 @@ pub fn draw(frame: &mut Frame, view: &View<'_>) {
         screen.center,
         screen.covers.is_empty(),
         matches!(view.tab, 1..=4),
+        view.playback.track.is_some(),
     );
-    now::header(frame, context, view, cover_height);
+    now::header(
+        frame,
+        context,
+        view,
+        cover_height,
+        matches!(view.tab, 1..=4),
+    );
     match view.tab {
         0 => now::body(frame, content, view),
         _ => lists::draw(frame, content, view),

@@ -73,6 +73,9 @@ pub(super) fn sidebar(frame: &mut Frame, area: Rect, wide: bool, view: &super::V
     if area.width < 3 || area.height < 4 {
         return;
     }
+    if view.playback.track.is_none() && view.album_title.is_none() {
+        return;
+    }
     let title = view.album_title.unwrap_or_else(|| {
         view.playback
             .track

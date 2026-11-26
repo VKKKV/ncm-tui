@@ -7,7 +7,13 @@ use super::theme::{BOLD, MUTED, RED, RULE, TEXT, clean, rule, time_fixed};
 use super::{View, cover, lists, row, take_rows};
 use crate::model::BackendStatus;
 
-pub(super) fn header(frame: &mut Frame, area: Rect, view: &View<'_>, cover_height: u16) {
+pub(super) fn header(
+    frame: &mut Frame,
+    area: Rect,
+    view: &View<'_>,
+    cover_height: u16,
+    list: bool,
+) {
     frame.render_widget(Line::styled("NOW PLAYING", MUTED), row(area, 0));
     let track = view.playback.track.as_ref();
     let title = track.map_or("Nothing playing", |t| t.title.as_str());
@@ -37,7 +43,7 @@ pub(super) fn header(frame: &mut Frame, area: Rect, view: &View<'_>, cover_heigh
     }
     let (_, remaining) = take_rows(area, 3);
     let (picture, remaining) = take_rows(remaining, cover_height);
-    if cover_height > 0 {
+    if cover_height > 0 && view.playback.track.is_some() {
         cover::picture(frame, picture, view.album_art, title, view.image_picker);
     }
     frame.render_widget(rule(area.width), row(remaining, 0));
@@ -53,12 +59,14 @@ pub(super) fn header(frame: &mut Frame, area: Rect, view: &View<'_>, cover_heigh
         }
         _ => feedback,
     };
-    if let Some(notice) = view.notice {
+    if !list && let Some(notice) = view.notice {
         frame.render_widget(
             Paragraph::new(Line::styled(clean(notice), RED)).wrap(Wrap { trim: true }),
             feedback,
         );
-    } else if let Some(message) = view.message {
+        return;
+    }
+    if let Some(message) = view.message {
         frame.render_widget(Line::styled(clean(message), MUTED), feedback);
     }
 }

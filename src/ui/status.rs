@@ -46,6 +46,16 @@ pub(super) fn bottom(frame: &mut Frame, area: Rect, view: &View<'_>) {
         );
         return;
     }
+    if view.mode.eq_ignore_ascii_case("MUSIC") {
+        frame.render_widget(
+            Line::styled(
+                "MUSIC  h/l prev·next  j/k vol  H/L ±5s  Space play  Esc exit",
+                MUTED,
+            ),
+            area,
+        );
+        return;
+    }
     if let Some((buffer, cursor)) = view.editor {
         editor(frame, area, view.mode, buffer, cursor);
         return;
@@ -62,42 +72,44 @@ pub(super) fn bottom(frame: &mut Frame, area: Rect, view: &View<'_>) {
     let index = view
         .playback
         .queue_index
-        .map_or("––".into(), |i| format!("{:02}", i.saturating_add(1)));
+        .map_or("––".into(), |i| format!("{:>3}", i.saturating_add(1)));
     let length = view
         .playback
         .queue_len
-        .map_or("––".into(), |n| format!("{n:02}"));
+        .map_or("––".into(), |n| format!("{n:<3}"));
     let total = view
         .playback
         .track
         .as_ref()
         .map_or_else(|| "–:––".into(), |t| time(t.duration));
-    let position = format!("{index:>2}/{length:<2}");
-    let position = format!("{position:<6}");
+    let position = format!("{index}/{length}");
     let raw_mode = clean(view.mode).to_ascii_uppercase();
     let mode = format!("{raw_mode:<8}");
     let pending = if view.pending { "·" } else { " " };
     let showcmd = format!("{:<8}", view.showcmd.as_deref().unwrap_or(""));
     let total_label = format!("{total:<5}");
-    let clock = format!("{}/{}", time_fixed(view.elapsed, 5), total_label);
+    let clock = format!("{}/{total_label}", time_fixed(view.elapsed, 5));
     let focus = if view.rail_focused { "rail" } else { "main" };
     let suffix = format!(
         "  {playing:<9}  {position}  {clock}  {:>3}%  FOCUS {focus:<4}  ? help",
         view.playback.volume
     );
-    let mut spans = vec![
+    let middle = format!(
+        "  {playing:<9}  {position}  {:>3}%  FOCUS {focus:<4}  ? help",
+        view.playback.volume
+    );
+    let compact = format!("  {playing:<9}  FOCUS {focus:<4}  ? help");
+    let available = usize::from(area.width.saturating_sub(17));
+    let text = [&suffix, &middle, &compact]
+        .into_iter()
+        .find(|text| Span::raw(*text).width() <= available)
+        .unwrap_or(&compact);
+    let spans = vec![
         Span::styled(mode, mode_style(&raw_mode)),
         Span::styled(pending, MUTED),
         Span::styled(showcmd, MUTED),
+        Span::styled(text.to_owned(), MUTED),
     ];
-    if area.width < 70 {
-        spans.push(Span::styled(
-            format!("  {playing:<9}  FOCUS {focus:<4}  ? help"),
-            MUTED,
-        ));
-    } else {
-        spans.push(Span::styled(suffix, MUTED));
-    }
     frame.render_widget(Line::from(spans), area);
 }
 

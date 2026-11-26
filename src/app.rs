@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crossterm::event::KeyEvent;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use ratatui_image::picker::Picker;
 
@@ -201,6 +201,7 @@ pub struct App {
     selected: [usize; TAB_COUNT],
     input: Input,
     help_offset: usize,
+    help_return: usize,
     viewport: (u16, u16),
     pub quit: bool,
     status: BackendStatus,
@@ -291,6 +292,7 @@ impl App {
             selected: [0; TAB_COUNT],
             input: Input::new(keymap),
             help_offset: 0,
+            help_return: 0,
             viewport: (120, 36),
             quit: false,
             status: BackendStatus::Checking,
@@ -493,6 +495,11 @@ impl App {
     }
 
     pub fn key(&mut self, key: KeyEvent) {
+        if self.tab == HELP && key.code == KeyCode::Char('q') && key.modifiers == KeyModifiers::NONE
+        {
+            self.action(Action::Back);
+            return;
+        }
         for action in self.input.dispatch_at(key, Instant::now()) {
             self.action(action);
         }
@@ -1928,7 +1935,11 @@ impl App {
     }
 
     fn switch_tab(&mut self, tab: usize) {
+        let previous = self.tab;
         self.tab = tab;
+        if tab == HELP && previous != HELP {
+            self.help_return = previous;
+        }
         self.rail = tab;
         self.rail_focused = false;
         if tab == HELP && self.help_offset != 0 {
@@ -2091,7 +2102,10 @@ impl App {
             Action::Remove => self.remove_queue_selection(),
             Action::ShiftQueue(delta) => self.shift_queue_selection(delta),
             Action::Back => {
-                if self.setup {
+                if self.tab == HELP {
+                    let tab = self.help_return;
+                    self.switch_tab(tab);
+                } else if self.setup {
                     self.setup = false;
                 } else {
                     self.close_album_view();
