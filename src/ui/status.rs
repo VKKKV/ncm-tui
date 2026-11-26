@@ -10,7 +10,7 @@ use crate::model::BackendStatus;
 fn backend(status: &BackendStatus) -> (&str, Style) {
     match status {
         BackendStatus::Checking => ("checking", MUTED),
-        BackendStatus::Ready => ("ncm-api", TEXT),
+        BackendStatus::Ready => ("ncm-tui", TEXT),
         BackendStatus::Setup(_) => ("setup required", RED),
         BackendStatus::Error(_) => ("backend error", RED),
     }
