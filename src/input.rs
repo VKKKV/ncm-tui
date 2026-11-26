@@ -150,8 +150,12 @@ impl Editor {
                 KeyCode::Char('u') => {
                     self.text.drain(..self.cursor);
                     self.cursor = 0;
+                    self.reset_completion();
                 }
-                KeyCode::Char('k') => self.text.truncate(self.cursor),
+                KeyCode::Char('k') => {
+                    self.text.truncate(self.cursor);
+                    self.reset_completion();
+                }
                 KeyCode::Char('w') => self.delete_word(),
                 _ => {}
             }
@@ -194,6 +198,7 @@ impl Editor {
         }
         self.text.drain(start..self.cursor);
         self.cursor = start;
+        self.reset_completion();
     }
 
     fn history_prev(&mut self) {
@@ -233,6 +238,9 @@ impl Editor {
 
     fn complete(&mut self) {
         if self.search {
+            return;
+        }
+        if self.text.trim_start().is_empty() {
             return;
         }
         if self.match_at.is_none() {
@@ -350,6 +358,7 @@ impl Input {
                 .collect();
             editor.text.insert_str(editor.cursor, &text);
             editor.cursor += text.len();
+            editor.reset_completion();
         }
     }
 
@@ -495,7 +504,8 @@ impl Input {
             self.shorter = Some(exact);
         }
         if prefix {
-            self.deadline = Some(now + self.keymap.timeout());
+            let timeout = self.keymap.timeout();
+            self.deadline = (!timeout.is_zero()).then_some(now + timeout);
             return;
         }
         let action = self.flush();
