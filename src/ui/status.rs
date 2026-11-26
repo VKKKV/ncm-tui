@@ -77,6 +77,7 @@ pub(super) fn bottom(frame: &mut Frame, area: Rect, view: &View<'_>) {
     let raw_mode = clean(view.mode).to_ascii_uppercase();
     let mode = format!("{raw_mode:<8}");
     let pending = if view.pending { "·" } else { " " };
+    let showcmd = format!("{:<8}", view.showcmd.as_deref().unwrap_or(""));
     let total_label = format!("{total:<5}");
     let clock = format!("{}/{}", time_fixed(view.elapsed, 5), total_label);
     let focus = if view.rail_focused { "rail" } else { "main" };
@@ -87,6 +88,7 @@ pub(super) fn bottom(frame: &mut Frame, area: Rect, view: &View<'_>) {
     let mut spans = vec![
         Span::styled(mode, mode_style(&raw_mode)),
         Span::styled(pending, MUTED),
+        Span::styled(showcmd, MUTED),
     ];
     if area.width < 70 {
         spans.push(Span::styled(

@@ -147,26 +147,27 @@ pub(super) fn setup(frame: &mut Frame, area: Rect, view: &View<'_>) {
 }
 
 const KEYMAP: &[&str] = &[
-    "TABS    gt/gT · 1–5 · ?",
+    "TABS    gt/gT · {n}gt · 1–5 · ?",
     "FOCUS   h rail · l main",
-    "MOVE    j/k · g/G · Ctrl-u/d",
+    "MOVE    j/k · gg/G · {n}gg/G · Ctrl-u/d",
+    "JUMP    / then n/N · g. playing row",
     "OPEN    Enter · A album · Esc back",
     "SEARCH  / jump lyrics/list · 2 songs",
-    "PLAY    Space · [ ] · ←/→ · +/−",
+    "PLAY    Space · [ ] · ←/→ · +/− · {n}",
     "MUSIC   i/a · hjkl · H/L · Space",
-    "PLAYLISTS d daily · u favorites · r refresh",
-    "LIKE    f song · F album",
-    "EDIT    : command · Ctrl-a queue · x clear",
-    "QUIT    q",
+    "LISTS   d daily · u favorites · r refresh · f like · F album",
+    "QUEUE   Ctrl-a append · D remove · J/K move · x clear",
+    "EDITOR  Ctrl-u/w/a/e/k · Up/Down · Tab · q/Ctrl-c quit",
 ];
 
 const COMMANDS: &[&str] = &[
-    ":q  :tab <n>  :refresh",
-    ":play  :pause  :next  :prev",
-    ":seek <seconds>  :vol <n>",
-    ":search <q>  :playlist <query>",
-    ":daily  :liked  :library",
-    ":album  :setup  :login",
+    ":q :quit :qa :tab <n> :refresh",
+    ":play :pause :next [n] :prev [n]",
+    ":seek <s>|+s|-s  :vol <n>|+n|-n",
+    ":search <q>  :playlist <query>  :album",
+    ":daily :liked :library :add :clear :like :fav",
+    ":now :queue :lists :albums :help :back",
+    ":setup :login",
 ];
 
 pub(super) fn help(frame: &mut Frame, area: Rect, view: &View<'_>) {
@@ -232,8 +233,8 @@ impl<'a> Help<'a> {
             ));
         }
 
-        let columns = if width >= 96 {
-            let setup_width = 32;
+        let columns = if width >= 72 {
+            let setup_width = width / 2;
             let keys_width = width - setup_width - 1;
             let mut right = commands;
             right.push(Line::default());
@@ -246,11 +247,8 @@ impl<'a> Help<'a> {
             ]
         } else {
             let mut lines = keys;
-            lines.push(Line::default());
             lines.extend(commands);
-            lines.push(Line::default());
             lines.extend(setup);
-            lines.push(Line::default());
             lines.extend(vim);
             vec![(0, width, wrap_rows(lines, width))]
         };

@@ -243,12 +243,12 @@ fn dispatch(app: &mut App, line: &str) -> Value {
             status(app)
         }
         "next" => {
-            app.action(Action::Next);
+            app.action(Action::Next(1));
             settle(app);
             status(app)
         }
         "prev" | "previous" => {
-            app.action(Action::Prev);
+            app.action(Action::Prev(1));
             settle(app);
             status(app)
         }

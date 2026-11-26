@@ -21,6 +21,7 @@ pub struct View<'a> {
     pub rail_focused: bool,
     pub mode: &'a str,
     pub editor: Option<(&'a str, usize)>,
+    pub showcmd: Option<String>,
     pub status: &'a BackendStatus,
     pub playback: &'a Playback,
     pub elapsed: f64,

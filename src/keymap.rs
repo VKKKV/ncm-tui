@@ -38,6 +38,11 @@ pub(crate) enum BindingAction {
     Album,
     Favorite,
     Back,
+    Current,
+    NextMatch,
+    PrevMatch,
+    Remove,
+    ShiftQueue(i32),
 }
 
 impl BindingAction {
@@ -60,10 +65,16 @@ impl BindingAction {
             Search => "search",
             Command => "command line",
             Music => "music controls",
-            Album => "open album",
-            Like => "like current song",
+            Album => "open selected album",
+            Like => "like selected song",
             Favorite => "favorite open album",
             Back => "back from album",
+            Current => "jump to playing row",
+            NextMatch => "next match",
+            PrevMatch => "previous match",
+            Remove => "remove queue item",
+            ShiftQueue(n) if n > 0 => "move queue item down",
+            ShiftQueue(_) => "move queue item up",
             _ => return format!("{self:?}"),
         }
         .into()
@@ -342,8 +353,14 @@ impl Default for Keymap {
             ("<Up>", Move(-1)),
             ("h", FocusRail),
             ("l", FocusMain),
-            ("g", First),
+            ("gg", First),
+            ("g.", Current),
             ("G", Last),
+            ("n", NextMatch),
+            ("N", PrevMatch),
+            ("D", Remove),
+            ("J", ShiftQueue(1)),
+            ("K", ShiftQueue(-1)),
             ("<C-u>", HalfPage(-1)),
             ("<C-d>", HalfPage(1)),
             ("<CR>", Enter),
@@ -386,7 +403,7 @@ impl Default for Keymap {
     }
 }
 
-fn display_sequence(sequence: &[Key]) -> String {
+pub(crate) fn display_sequence(sequence: &[Key]) -> String {
     sequence
         .iter()
         .map(|&(code, mods)| {

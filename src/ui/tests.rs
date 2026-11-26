@@ -17,6 +17,7 @@ fn view(playback: &Playback) -> View<'_> {
         rail_focused: false,
         mode: "NORMAL",
         editor: None,
+        showcmd: None,
         status: &BackendStatus::Ready,
         playback,
         elapsed: 84.0,
@@ -285,7 +286,7 @@ fn help_and_setup_show_commands_and_confirm_prompts() {
     let help = text(&view);
     for entry in [
         "PLAY",
-        ":seek <seconds>",
+        ":seek <s>|+s|-s",
         ":playlist <query>",
         "jump lyrics/list",
     ] {

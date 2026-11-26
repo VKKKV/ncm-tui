@@ -414,6 +414,14 @@ impl NcmApi {
         (index + 1 < self.queue.len()).then_some(index + 1)
     }
 
+    fn append_tracks(&mut self, tracks: Vec<Track>) {
+        self.queue.extend(
+            tracks
+                .into_iter()
+                .filter(|track| track.playable && !track.id.is_empty()),
+        );
+    }
+
     fn state(&mut self) -> Result<Playback, Error> {
         let mut audio = self.player.state()?;
         if audio.idle
@@ -577,6 +585,24 @@ impl Backend for NcmApi {
                 }
                 Ok(Reply::Ack)
             }
+            ToggleLike(id) => {
+                let Some(uid) = self.user_id.as_deref() else {
+                    return Err(Error::InvalidRequest("Sign in to like songs".into()));
+                };
+                let liked = !self.liked.contains(id);
+                self.api.set_liked(uid, id, liked)?;
+                if self.liked_loaded {
+                    if liked {
+                        self.liked.insert(id.clone());
+                    } else {
+                        self.liked.remove(id);
+                    }
+                } else if let Ok(ids) = self.api.liked_ids(uid) {
+                    self.liked = ids.into_iter().collect();
+                    self.liked_loaded = true;
+                }
+                Ok(Reply::Ack)
+            }
             StartDaily(tracks) => self.start_queue(tracks.clone()).map(|()| Reply::Ack),
             StartPlaylist(list) => {
                 if list.id == "liked" {
@@ -589,6 +615,21 @@ impl Backend for NcmApi {
             StartAlbum(album) => {
                 let tracks = self.load_album_tracks(album)?;
                 self.start_queue(tracks).map(|()| Reply::Ack)
+            }
+            AppendPlaylist(list) => {
+                let tracks = if list.id == "liked" {
+                    self.liked_tracks()?
+                } else {
+                    json::tracks(&self.api.playlist_tracks(&list.id)?)?
+                };
+                self.append_tracks(tracks);
+                Ok(Reply::Ack)
+            }
+            AppendAlbum(album) => {
+                let album = self.resolve_album(album)?;
+                let tracks = self.load_album_tracks(&album)?;
+                self.append_tracks(tracks);
+                Ok(Reply::Ack)
             }
             PlaylistTracks(list) => {
                 if list.id == "liked" {
@@ -632,6 +673,49 @@ impl Backend for NcmApi {
                 self.queue.push(track.clone());
                 Ok(Reply::Ack)
             }
+            Remove(index) => {
+                if *index >= self.queue.len() {
+                    return Err(Error::InvalidRequest("Queue index is out of range".into()));
+                }
+                let removing_current = self.index == Some(*index);
+                self.queue.remove(*index);
+                if let Some(current) = self.index {
+                    if current > *index {
+                        self.index = Some(current - 1);
+                    } else if removing_current {
+                        if self.queue.is_empty() {
+                            self.player.stop()?;
+                            self.index = None;
+                            self.loaded_at = None;
+                        } else {
+                            let next = (*index).min(self.queue.len() - 1);
+                            self.play_index(next)?;
+                        }
+                    }
+                }
+                Ok(Reply::Ack)
+            }
+            Move(from, to) => {
+                let len = self.queue.len();
+                if *from >= len || *to >= len {
+                    return Err(Error::InvalidRequest("Queue index is out of range".into()));
+                }
+                if from != to {
+                    let track = self.queue.remove(*from);
+                    self.queue.insert(*to, track);
+                    match self.index {
+                        Some(current) if current == *from => self.index = Some(*to),
+                        Some(current) if *from < current && *to >= current => {
+                            self.index = Some(current - 1)
+                        }
+                        Some(current) if *from > current && *to <= current => {
+                            self.index = Some(current + 1)
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(Reply::Ack)
+            }
             Pause => {
                 if self.current().is_some() {
                     self.player.pause()?;
@@ -644,14 +728,20 @@ impl Backend for NcmApi {
                 }
                 Ok(Reply::Ack)
             }
-            Next => {
-                if let Some(index) = self.next_index() {
+            Next(count) => {
+                for _ in 0..(*count).max(1) {
+                    let Some(index) = self.next_index() else {
+                        break;
+                    };
                     self.play_index(index)?;
                 }
                 Ok(Reply::Ack)
             }
-            Prev => {
-                if let Some(index) = self.index.and_then(|index| index.checked_sub(1)) {
+            Prev(count) => {
+                for _ in 0..(*count).max(1) {
+                    let Some(index) = self.index.and_then(|index| index.checked_sub(1)) else {
+                        break;
+                    };
                     self.play_index(index)?;
                 }
                 Ok(Reply::Ack)
@@ -1045,7 +1135,7 @@ mod tests {
         };
         assert_eq!(state.queue_index, Some(0));
         assert!(state.playing);
-        backend.call(&Request::Next).unwrap();
+        backend.call(&Request::Next(1)).unwrap();
         let Reply::State(state) = backend.call(&Request::State).unwrap() else {
             panic!("state")
         };
@@ -1055,6 +1145,45 @@ mod tests {
             panic!("state")
         };
         assert!(!state.playing);
+    }
+
+    #[test]
+    fn queue_remove_and_move_keep_the_playing_track_index_aligned() {
+        let api = FakeApi {
+            songs: vec![track("1", "one"), track("2", "two"), track("3", "three")],
+            ..FakeApi::default()
+        };
+        let mut backend = NcmApi::with_parts(Box::new(api), Box::new(FakePlayer::default()));
+        let Reply::Tracks(tracks) = backend.call(&Request::Daily).unwrap() else {
+            panic!("daily")
+        };
+        backend.call(&Request::StartDaily(tracks)).unwrap();
+
+        // Move the playing row to the end: the index follows it.
+        backend.call(&Request::Move(0, 2)).unwrap();
+        let Reply::State(state) = backend.call(&Request::State).unwrap() else {
+            panic!("state")
+        };
+        assert_eq!(state.track.map(|track| track.id), Some("1".into()));
+        assert_eq!(state.queue_index, Some(2));
+        assert_eq!(state.queue_len, Some(3));
+
+        // Removing an earlier row shifts the index but keeps the same audio.
+        backend.call(&Request::Remove(0)).unwrap();
+        let Reply::State(state) = backend.call(&Request::State).unwrap() else {
+            panic!("state")
+        };
+        assert_eq!(state.track.map(|track| track.id), Some("1".into()));
+        assert_eq!(state.queue_index, Some(1));
+
+        // Removing the playing row continues with the next queued track.
+        backend.call(&Request::Remove(1)).unwrap();
+        let Reply::State(state) = backend.call(&Request::State).unwrap() else {
+            panic!("state")
+        };
+        assert_eq!(state.track.map(|track| track.id), Some("3".into()));
+        assert_eq!(state.queue_index, Some(0));
+        assert_eq!(state.queue_len, Some(1));
     }
 
     #[test]
