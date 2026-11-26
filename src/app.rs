@@ -242,6 +242,8 @@ pub struct App {
     image_picker: Option<Picker>,
     jobs: VecDeque<Work>,
     in_flight: bool,
+    in_flight_toggle: bool,
+    desired_paused: Option<bool>,
     send: Option<mpsc::Sender<Work>>,
     recv: mpsc::Receiver<BackendReply>,
     worker_done: Arc<(Mutex<bool>, Condvar)>,
@@ -320,6 +322,8 @@ impl App {
             image_picker: None,
             jobs: VecDeque::new(),
             in_flight: false,
+            in_flight_toggle: false,
+            desired_paused: None,
             send: Some(send),
             recv,
             worker_done,
@@ -424,6 +428,8 @@ impl App {
             Err(mpsc::TryRecvError::Disconnected) => {
                 if self.in_flight || self.send.is_some() {
                     self.in_flight = false;
+                    self.in_flight_toggle = false;
+                    self.desired_paused = None;
                     self.send = None;
                     self.jobs.clear();
                     self.status = BackendStatus::Error("Backend worker disconnected".into());
@@ -449,13 +455,17 @@ impl App {
                 if matches!(work.request, Request::State) {
                     self.next_poll = now + POLL;
                 }
+                let is_toggle = matches!(work.request, Request::Pause | Request::Resume);
                 if self
                     .send
                     .as_ref()
                     .is_some_and(|send| send.send(work).is_ok())
                 {
                     self.in_flight = true;
+                    self.in_flight_toggle = is_toggle;
                 } else {
+                    self.in_flight_toggle = false;
+                    self.desired_paused = None;
                     self.send = None;
                     self.jobs.clear();
                     self.next_poll = now + POLL;
@@ -519,6 +529,7 @@ impl App {
     fn enter_setup(&mut self, reason: String) {
         self.status = BackendStatus::Setup(reason);
         self.probed = false;
+        self.desired_paused = None;
         self.jobs.clear();
         self.lists_opened = false;
         self.playback = Playback::default();
@@ -614,6 +625,9 @@ impl App {
         use Request::*;
         let request = work.request;
         let generation = work.generation;
+        if matches!(request, Pause | Resume) {
+            self.in_flight_toggle = false;
+        }
         if (matches!(request, Search(_)) && generation != self.generation)
             || (matches!(request, SearchPlaylist(_)) && generation != self.playlist_generation)
             || matches!(&request, Lyrics(id) if self.playback.track.as_ref().is_none_or(|track| track.like_id() != id))
@@ -1075,6 +1089,12 @@ impl App {
                 }
                 self.message = Some(format!("Like: {text}"));
             }
+            Request::Pause | Request::Resume => {
+                if !self.has_pending_toggle() {
+                    self.desired_paused = None;
+                }
+                self.message = Some(text);
+            }
             Request::Lyrics(_) => self.message = Some(format!("Lyrics: {text}")),
             _ => self.message = Some(text),
         }
@@ -1181,6 +1201,9 @@ impl App {
             )
         {
             self.status = BackendStatus::Ready;
+        }
+        if !self.has_pending_toggle() {
+            self.desired_paused = None;
         }
         self.playback = playback;
         self.sampled = now;
@@ -1920,23 +1943,19 @@ impl App {
             Action::Enter => self.play_selection(false),
             Action::Search(query) => self.jump(query),
             Action::Command(command) => self.command(&command),
-            Action::Toggle => self.enqueue(
-                if self.playback.playing {
-                    Request::Pause
-                } else {
-                    Request::Resume
-                },
-                0,
-            ),
+            Action::Toggle => self.toggle_playback(),
             Action::Next(_) if matches!(self.flow, PlaybackFlow::Shuffle(_)) => {
+                self.desired_paused = None;
                 self.progress = None;
                 self.next_shuffle_track(Instant::now());
             }
             Action::Next(count) => {
+                self.desired_paused = None;
                 self.progress = None;
                 self.enqueue(Request::Next(count.max(1) as u32), 0);
             }
             Action::Prev(count) => {
+                self.desired_paused = None;
                 self.progress = None;
                 self.enqueue(Request::Prev(count.max(1) as u32), 0);
             }
@@ -1946,6 +1965,7 @@ impl App {
             }
             Action::Add => self.play_selection(true),
             Action::Clear => {
+                self.desired_paused = None;
                 self.cancel_buffering();
                 self.progress = None;
                 self.cancel_flow();
@@ -2052,6 +2072,7 @@ impl App {
         self.cancel_buffering();
         if track.playable {
             if !append {
+                self.desired_paused = None;
                 self.progress = None;
                 self.cancel_flow();
             }
@@ -2065,6 +2086,37 @@ impl App {
             );
         } else {
             self.message = Some("Selected song is unavailable".into());
+        }
+    }
+
+    fn has_pending_toggle(&self) -> bool {
+        self.in_flight_toggle
+            || self
+                .jobs
+                .iter()
+                .any(|job| matches!(job.request, Request::Pause | Request::Resume))
+    }
+
+    fn toggle_playback(&mut self) {
+        let currently_paused = self.desired_paused.unwrap_or(!self.playback.playing);
+        self.set_paused(!currently_paused);
+    }
+
+    fn set_paused(&mut self, paused: bool) {
+        self.jobs
+            .retain(|job| !matches!(job.request, Request::Pause | Request::Resume));
+        let request = if paused {
+            Request::Pause
+        } else {
+            Request::Resume
+        };
+        self.enqueue(request, 0);
+        if self
+            .jobs
+            .iter()
+            .any(|job| matches!(job.request, Request::Pause | Request::Resume))
+        {
+            self.desired_paused = Some(paused);
         }
     }
 
@@ -2461,17 +2513,19 @@ impl App {
             "play" => {
                 self.cancel_buffering();
                 if self.playback.track.is_some() {
-                    self.enqueue(Request::Resume, 0);
+                    self.set_paused(false);
                 } else {
+                    self.desired_paused = None;
                     self.play_selection(false);
                 }
             }
             "pause" => {
                 self.cancel_buffering();
-                self.enqueue(Request::Pause, 0);
+                self.set_paused(true);
             }
             "next" => {
                 let count = arg.parse::<u32>().unwrap_or(1).max(1);
+                self.desired_paused = None;
                 self.cancel_buffering();
                 self.progress = None;
                 if matches!(self.flow, PlaybackFlow::Shuffle(_)) {
@@ -2482,6 +2536,7 @@ impl App {
             }
             "prev" => {
                 let count = arg.parse::<u32>().unwrap_or(1).max(1);
+                self.desired_paused = None;
                 self.cancel_buffering();
                 self.progress = None;
                 self.enqueue(Request::Prev(count), 0);
@@ -4267,5 +4322,49 @@ mod tests {
         );
         app.command("quit");
         assert!(app.quit);
+    }
+
+    #[test]
+    fn double_toggle_while_playing_coalesces_to_resume_even_with_pause_in_flight() {
+        let mut app = App::new(Box::new(TestBackend), Keymap::default()).unwrap();
+        app.playback.playing = true;
+        app.jobs.clear();
+
+        // Two rapid toggles before tick: replaces Pause with a single Resume.
+        app.action(Action::Toggle);
+        app.action(Action::Toggle);
+        let toggles: Vec<&Request> = app
+            .jobs
+            .iter()
+            .filter(|job| matches!(job.request, Request::Pause | Request::Resume))
+            .map(|job| &job.request)
+            .collect();
+        assert_eq!(toggles.len(), 1);
+        assert!(matches!(toggles[0], Request::Resume));
+
+        // Reset: first toggle is popped/in-flight while playback.playing is still stale (true).
+        app.desired_paused = None;
+        app.jobs.clear();
+        app.action(Action::Toggle);
+        assert!(matches!(
+            app.jobs.front().map(|j| &j.request),
+            Some(Request::Pause)
+        ));
+        let sent = app.jobs.pop_front().unwrap();
+        app.in_flight = true;
+        app.in_flight_toggle = true;
+        app.action(Action::Toggle);
+        let queued: Vec<&Request> = app
+            .jobs
+            .iter()
+            .filter(|job| matches!(job.request, Request::Pause | Request::Resume))
+            .map(|job| &job.request)
+            .collect();
+        assert_eq!(queued.len(), 1);
+        assert!(matches!(queued[0], Request::Resume));
+        // Completing the in-flight Pause does not drop desired_paused while Resume is queued.
+        app.in_flight = false;
+        app.complete(sent, Ok(Reply::Ack), Instant::now());
+        assert_eq!(app.desired_paused, Some(false));
     }
 }
