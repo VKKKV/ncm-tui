@@ -551,7 +551,7 @@ impl App {
         self.update_rows();
     }
 
-    fn enqueue(&mut self, request: Request, generation: u64) {
+    fn enqueue(&mut self, request: Request, generation: u64) -> bool {
         match &request {
             Request::FavoriteAlbum(album) => {
                 self.jobs.retain(|job| {
@@ -585,7 +585,7 @@ impl App {
         }
         if self.jobs.len() >= MAX_PENDING {
             self.message = Some("Backend busy. Try again shortly.".into());
-            return;
+            return false;
         }
         let optional = |request: &Request| {
             matches!(
@@ -610,6 +610,7 @@ impl App {
         } else {
             self.jobs.push_back(work);
         }
+        true
     }
 
     fn refresh_state(&mut self) {
@@ -1092,6 +1093,12 @@ impl App {
             Request::Pause | Request::Resume => {
                 if !self.has_pending_toggle() {
                     self.desired_paused = None;
+                }
+                self.message = Some(text);
+            }
+            Request::Move(from, to) => {
+                if self.selected[QUEUE] == *to {
+                    self.selected[QUEUE] = (*from).min(self.queue.len().saturating_sub(1));
                 }
                 self.message = Some(text);
             }
@@ -1974,10 +1981,10 @@ impl App {
             }
             Action::Refresh => self.refresh(),
             Action::Favorites if self.tab == PLAYLISTS => {
-                self.enqueue(Request::Favorites, self.flow_ticket)
+                self.enqueue(Request::Favorites, self.flow_ticket);
             }
             Action::Daily if self.tab == PLAYLISTS => {
-                self.enqueue(Request::Daily, self.flow_ticket)
+                self.enqueue(Request::Daily, self.flow_ticket);
             }
             Action::Favorites | Action::Daily => {}
             Action::Album if self.tab == ALBUMS && self.album_view.is_none() => {
@@ -2392,8 +2399,9 @@ impl App {
             return;
         }
         let index = self.selected[QUEUE].min(self.queue.len() - 1);
-        self.message = Some(format!("Removing queue item {}", index + 1));
-        self.enqueue(Request::Remove(index), 0);
+        if self.enqueue(Request::Remove(index), 0) {
+            self.message = Some(format!("Removing queue item {}", index + 1));
+        }
     }
 
     fn shift_queue_selection(&mut self, delta: i32) {
@@ -2411,9 +2419,10 @@ impl App {
         if from == to {
             return;
         }
-        self.selected[QUEUE] = to;
-        self.message = Some(format!("Moved queue item {} → {}", from + 1, to + 1));
-        self.enqueue(Request::Move(from, to), 0);
+        if self.enqueue(Request::Move(from, to), 0) {
+            self.selected[QUEUE] = to;
+            self.message = Some(format!("Moved queue item {} → {}", from + 1, to + 1));
+        }
     }
 
     fn search(&mut self, query: String, playlist: bool) {
@@ -2456,7 +2465,9 @@ impl App {
         self.setup = false;
         self.refresh_state();
         match self.tab {
-            0 | QUEUE => self.enqueue(Request::Queue, 0),
+            0 | QUEUE => {
+                self.enqueue(Request::Queue, 0);
+            }
             SEARCH if !self.query.is_empty() => self.search(self.query.clone(), false),
             PLAYLISTS => {
                 self.load_lists();
@@ -4366,5 +4377,38 @@ mod tests {
         app.in_flight = false;
         app.complete(sent, Ok(Reply::Ack), Instant::now());
         assert_eq!(app.desired_paused, Some(false));
+    }
+
+    #[test]
+    fn move_does_not_advance_cursor_when_pending_queue_is_full_and_rolls_back_on_error() {
+        let mut app = App::new(Box::new(TestBackend), Keymap::default()).unwrap();
+        app.switch_tab(QUEUE);
+        app.queue = vec![track("a", "A"), track("b", "B"), track("c", "C")];
+        app.update_rows();
+        app.selected[QUEUE] = 0;
+        app.jobs.clear();
+        for i in 0..MAX_PENDING {
+            assert!(app.enqueue(Request::Add(track(&format!("x{i}"), "X")), 0));
+        }
+        assert_eq!(app.jobs.len(), MAX_PENDING);
+
+        app.action(Action::ShiftQueue(1));
+        assert_eq!(app.selected[QUEUE], 0);
+        assert_eq!(
+            app.message.as_deref(),
+            Some("Backend busy. Try again shortly.")
+        );
+
+        app.jobs.clear();
+        app.action(Action::ShiftQueue(1));
+        assert_eq!(app.selected[QUEUE], 1);
+        let work = app.jobs.pop_back().unwrap();
+        app.complete(
+            work,
+            Err(Error::InvalidRequest("Move failed".into())),
+            Instant::now(),
+        );
+        assert_eq!(app.selected[QUEUE], 0);
+        assert_eq!(app.message.as_deref(), Some("Move failed"));
     }
 }
