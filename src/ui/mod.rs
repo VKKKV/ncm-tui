@@ -136,13 +136,19 @@ fn center_sections(
     (context, content, cover)
 }
 
-pub fn page_size(height: u16, width: u16) -> usize {
+pub fn page_size(height: u16, width: u16, notice: Option<&str>) -> usize {
     if width == 0 {
         return 0;
     }
     let screen = Screen::new(Rect::new(0, 0, width, height), true);
     let (_, body, _) = center_sections(screen.center, screen.covers.is_empty(), true, false, true);
-    usize::from(body.height.saturating_sub(1))
+    let list_rows = body.height.saturating_sub(1);
+    let notice_rows = notice.map_or(0, |text| {
+        theme::wrap_text(text, body.width)
+            .len()
+            .min(usize::from(list_rows)) as u16
+    });
+    usize::from(list_rows.saturating_sub(notice_rows))
 }
 
 fn help_content_area(

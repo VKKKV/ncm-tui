@@ -2161,7 +2161,12 @@ impl App {
                         self.message.as_deref(),
                     )
                 } else {
-                    ui::page_size(height, width)
+                    let notice = if self.tab == 0 {
+                        None
+                    } else {
+                        self.notices[self.tab].as_deref()
+                    };
+                    ui::page_size(height, width, notice)
                 };
                 self.move_selection(delta.saturating_mul((page / 2).max(1) as i32));
             }

@@ -4,7 +4,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 
-use super::theme::{BOLD, FOCUS_BG, MUTED, RED, TEXT, clean, fit, time};
+use super::theme::{BOLD, FOCUS_BG, MUTED, RED, TEXT, clean, fit, time, wrap_text};
 use super::{View, row, take_cols, take_rows};
 use crate::keymap::KeymapHelp;
 use crate::model::{BackendStatus, SETUP_COMMANDS};
@@ -54,11 +54,16 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, view: &View<'_>) {
     }
     frame.render_widget(Line::from(spans), header);
     if let Some(notice) = view.notice {
-        let (banner, rest) = take_rows(items, 2);
-        frame.render_widget(
-            Paragraph::new(Line::styled(clean(notice), RED)).wrap(Wrap { trim: true }),
-            banner,
-        );
+        let wrapped = wrap_text(notice, area.width);
+        let height = (wrapped.len() as u16).min(items.height);
+        let (banner, rest) = take_rows(items, height);
+        for (offset, line) in wrapped
+            .into_iter()
+            .take(usize::from(banner.height))
+            .enumerate()
+        {
+            frame.render_widget(Line::styled(line, RED), row(banner, offset as u16));
+        }
         items = rest;
     }
     if view.notice.is_none() || !view.rows.is_empty() {
