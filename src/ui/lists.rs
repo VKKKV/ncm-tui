@@ -2,9 +2,9 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::{Block, Paragraph, Wrap};
 
-use super::theme::{BOLD, MUTED, RED, TEXT, clean, time};
+use super::theme::{BOLD, FOCUS_BG, MUTED, RED, TEXT, clean, time};
 use super::{View, row, take_cols, take_rows};
 use crate::keymap::KeymapHelp;
 use crate::model::{BackendStatus, SETUP_COMMANDS};
@@ -66,6 +66,7 @@ pub(super) fn rows(frame: &mut Frame, area: Rect, view: &View<'_>, empty: &str) 
     };
     for (i, item) in view.rows.iter().skip(start).take(height).enumerate() {
         let focused = start + i == selected && !view.rail_focused && view.tab != 0;
+        let row_area = row(area, i as u16);
         let style = if !item.playable {
             MUTED
         } else if focused || item.current {
@@ -78,7 +79,11 @@ pub(super) fn rows(frame: &mut Frame, area: Rect, view: &View<'_>, empty: &str) 
         } else {
             style
         };
-        let marker = if focused { "›" } else { " " };
+        if focused {
+            frame.render_widget(Block::default().style(Style::new().bg(FOCUS_BG)), row_area);
+        }
+        let marker = if focused { "▌" } else { " " };
+        let marker_style = if focused { RED } else { style };
         let state = if item.current {
             "▶"
         } else if !item.playable {
@@ -86,21 +91,26 @@ pub(super) fn rows(frame: &mut Frame, area: Rect, view: &View<'_>, empty: &str) 
         } else {
             " "
         };
-        let (title, rest) = take_cols(row(area, i as u16), columns - detail_width - duration_width);
+        let (title, rest) = take_cols(row_area, columns - detail_width - duration_width);
         let (detail, duration) = take_cols(rest, detail_width);
+        let secondary = if focused {
+            MUTED.add_modifier(Modifier::BOLD)
+        } else {
+            MUTED
+        };
         frame.render_widget(
             Line::from(vec![
-                Span::styled(marker, style),
+                Span::styled(marker, marker_style),
                 Span::styled(state, style),
                 Span::raw(" "),
                 Span::styled(clean(&item.title), style),
             ]),
             title,
         );
-        frame.render_widget(Line::styled(clean(&item.detail), MUTED), detail);
+        frame.render_widget(Line::styled(clean(&item.detail), secondary), detail);
         if let Some(seconds) = item.duration {
             frame.render_widget(
-                Line::styled(time(seconds), MUTED).alignment(Alignment::Right),
+                Line::styled(time(seconds), secondary).alignment(Alignment::Right),
                 duration,
             );
         }

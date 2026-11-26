@@ -79,16 +79,20 @@ pub(super) fn bottom(frame: &mut Frame, area: Rect, view: &View<'_>) {
     let pending = if view.pending { "·" } else { " " };
     let total_label = format!("{total:<5}");
     let clock = format!("{}/{}", time_fixed(view.elapsed, 5), total_label);
+    let focus = if view.rail_focused { "rail" } else { "main" };
     let suffix = format!(
-        "  {playing:<9}  {position}  {clock}  {:>3}%  ? help",
+        "  {playing:<9}  {position}  {clock}  {:>3}%  FOCUS {focus:<4}  ? help",
         view.playback.volume
     );
     let mut spans = vec![
         Span::styled(mode, mode_style(&raw_mode)),
         Span::styled(pending, MUTED),
     ];
-    if area.width < 60 {
-        spans.push(Span::styled(format!("  {playing:<9}  ? help"), MUTED));
+    if area.width < 70 {
+        spans.push(Span::styled(
+            format!("  {playing:<9}  FOCUS {focus:<4}  ? help"),
+            MUTED,
+        ));
     } else {
         spans.push(Span::styled(suffix, MUTED));
     }

@@ -145,7 +145,7 @@ fn list_paging_matches_rendered_rows_and_preserves_query_on_error() {
             text.iter().filter(|l| l.contains("Song ")).count(),
             page_size(height, width)
         );
-        assert!(text.iter().any(|l| l.contains("›× Song 39")));
+        assert!(text.iter().any(|l| l.contains("▌× Song 39")));
         assert!(text.iter().any(|l| l.contains("SEARCH  / jay")));
         assert!(text.iter().any(|l| l.contains("Search timed out")));
         assert_eq!(text.iter().any(|l| l.contains("PLAYLIST")), width >= 100);
@@ -153,6 +153,35 @@ fn list_paging_matches_rendered_rows_and_preserves_query_on_error() {
             assert!(!text.iter().any(|l| l.contains('▀')));
         }
     }
+}
+
+#[test]
+fn rail_and_main_focus_are_visually_distinct() {
+    let playback = Playback::default();
+    let rows = vec![Row {
+        title: "Song 00".into(),
+        detail: "Artist · Album".into(),
+        duration: Some(90.0),
+        playable: true,
+        current: false,
+    }];
+    let mut view = view(&playback);
+    view.tab = 1;
+    view.rows = &rows;
+    view.rail_focused = true;
+    view.rail_selection = 1;
+
+    let rail = snapshot(120, 36, &view);
+    assert!(line(&rail, 3, 0, 22).contains("▌"));
+    assert_eq!(rail[(1, 3)].bg, Color::Rgb(255, 62, 62));
+    assert!(line(&rail, 35, 0, 120).contains("FOCUS rail"));
+
+    view.rail_focused = false;
+    view.selected = 0;
+    let main = snapshot(120, 36, &view);
+    assert!(line(&main, 10, 23, 62).contains("▌"));
+    assert_eq!(main[(23, 10)].bg, crate::ui::theme::FOCUS_BG);
+    assert!(line(&main, 35, 0, 120).contains("FOCUS main"));
 }
 
 #[test]

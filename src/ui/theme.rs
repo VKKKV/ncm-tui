@@ -4,10 +4,12 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 
 pub(super) const BG: Color = Color::Rgb(6, 6, 6);
+pub(super) const ACCENT: Color = Color::Rgb(255, 62, 62);
 pub(super) const TEXT: Style = Style::new().fg(Color::Rgb(237, 237, 237));
 pub(super) const MUTED: Style = Style::new().fg(Color::Rgb(125, 125, 125));
 pub(super) const RULE: Style = Style::new().fg(Color::Rgb(42, 42, 42));
 pub(super) const RED: Style = Style::new().fg(Color::Rgb(255, 62, 62));
+pub(super) const FOCUS_BG: Color = Color::Rgb(30, 30, 30);
 pub(super) const BOLD: Style = TEXT.add_modifier(Modifier::BOLD);
 
 pub(super) fn clean(text: &str) -> Cow<'_, str> {

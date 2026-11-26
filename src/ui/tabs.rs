@@ -1,9 +1,9 @@
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::Modifier;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use super::theme::{BOLD, MUTED, RED};
+use super::theme::{ACCENT, BG, BOLD, MUTED, RED};
 use super::{View, row};
 
 const TABS: [&str; 5] = ["now", "search", "queue", "lists", "help"];
@@ -14,11 +14,15 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, view: &View<'_>, horizontal: b
         let active = view.tab == index;
         let focused = view.rail_focused && view.rail_selection == index;
         let number = index + 1;
-        let style = if active { RED } else { MUTED };
         let style = if focused {
-            style.add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+            Style::new()
+                .fg(BG)
+                .bg(ACCENT)
+                .add_modifier(ratatui::style::Modifier::BOLD)
+        } else if active {
+            RED.add_modifier(ratatui::style::Modifier::BOLD)
         } else {
-            style
+            MUTED
         };
         if horizontal {
             if index > 0 {
@@ -31,11 +35,12 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, view: &View<'_>, horizontal: b
             };
             spans.push(Span::styled(tab, style));
         } else {
-            let marker = if focused { "›" } else { " " };
+            let marker = if focused { "▌" } else { " " };
+            let number_style = if focused { style } else { MUTED };
             frame.render_widget(
                 Line::from(vec![
-                    Span::styled(marker, BOLD),
-                    Span::styled(format!("{number}  "), MUTED),
+                    Span::styled(marker, if focused { RED } else { BOLD }),
+                    Span::styled(format!("{number}  "), number_style),
                     Span::styled(format!("{label:>13}"), style),
                 ]),
                 row(area, index as u16),
