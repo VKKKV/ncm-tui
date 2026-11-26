@@ -193,6 +193,7 @@ fn read_command(stream: UnixStream, tx: mpsc::Sender<(UnixStream, String)>) -> R
 }
 
 fn dispatch(app: &mut App, line: &str) -> Value {
+    let line = line.replace('\u{1f}', " ");
     let mut parts = line.splitn(2, char::is_whitespace);
     let verb = parts.next().unwrap_or_default().trim().to_ascii_lowercase();
     let argument = parts.next().unwrap_or_default().trim();

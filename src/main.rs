@@ -211,7 +211,7 @@ fn main() -> std::process::ExitCode {
         }
     };
     if let Some(command) = options.ctl {
-        let command = command.join(" ");
+        let command = command.join("\u{1f}");
         return match headless::client(&command) {
             Ok((response, ok)) => {
                 println!("{response}");
