@@ -53,10 +53,10 @@ CNMPlayer 配置。
 | `Ctrl+a`、`D`、`J` / `K`                                 | 追加选中歌曲或整个专辑/歌单、队列删行、队列上/下移                   |
 | `x`、`y` / `Enter`、`n` / `Esc`                          | 请求清空队列、确认或取消                                             |
 | `d`、`u`                                                 | 在歌单页刷新日推、收藏                                               |
-| `A`、`f`、`F`、`Esc`                                     | 打开选中歌曲的专辑、喜欢选中歌曲、收藏打开的专辑、离开专辑视图       |
+| `A`、`gA`、`f`、`F`、`Esc`                               | 打开选中歌曲的专辑、打开当前播放歌曲的专辑、喜欢选中歌曲、收藏打开的专辑、离开专辑视图 |
 | `r`、`?`、`q`                                            | 刷新、帮助、退出（Help 页内 `q` 先返回上一页，`Ctrl-c` 退出） |
 
-`g` 是命名空间前缀：`gg` 跳首行、`gt`/`gT` 切标签、`g.` 跳到当前播放行；
+`g` 是命名空间前缀：`gg` 跳首行、`gt`/`gT` 切标签、`g.` 跳到当前播放行、`gA` 跳到当前播放歌曲的专辑；
 单独按 `g` 超时后不做任何事。`{count}` 计数以 `6`–`9` 或前导 `0` 开头，
 例如 `03j` 下移三行、`03gt` 切到第 3 个标签、`02G` 跳到第 2 行。
 底栏在模式标记后显示尚未完成的计数/前缀；此时按 `Esc` 只清空输入缓冲，
@@ -72,7 +72,7 @@ CNMPlayer 配置。
 在其他页面按 `/` 而发起歌曲搜索。`Enter` 播放可用歌曲或打开歌单，灰显歌曲不可
 播放。
 
-`A` 打开光标选中歌曲的专辑（Now 页或没有选中歌曲时回退到当前播放歌曲）；专辑
+`A` 打开光标选中歌曲的专辑（Now 页或没有选中歌曲时回退到当前播放歌曲），`gA`（或 `:album current`）明确打开当前播放歌曲的专辑；专辑
 视图使用右侧专辑封面，`F` 收藏打开的专辑，`Esc` 回到收藏专辑。播放状态缺少专辑
 ID 时，后端先通过 cloudsearch 专辑查询解析，再请求专辑曲目。
 
@@ -84,7 +84,7 @@ ID 时，后端先通过 cloudsearch 专辑查询解析，再请求专辑曲目�
 `:` 命令行支持 `:q`/`:quit`/`:qa`、`:tab <1–6>`、`:play`、`:pause`、
 `:next [n]`、`:prev [n]`、`:vol <0–100>`、`:vol +5`/`-5`、`:seek <秒>`、
 `:seek +10`/`-10`、`:search <查询>`、`:playlist <查询>`、`:daily`、`:liked`、
-`:library`、`:album`、`:add`、`:clear`、`:like`、`:fav`、`:now`、`:queue`、
+`:library`、`:album`、`:album current`、`:add`、`:clear`、`:like`、`:fav`、`:now`、`:queue`、
 `:lists`、`:albums`、`:help`、`:back`、`:login`、`:setup`、`:refresh`。
 命令行和搜索框支持 `Ctrl-u`、`Ctrl-w`、`Ctrl-a`、`Ctrl-e`、`Ctrl-k`，
 `Up`/`Down` 翻阅本次会话历史，`:` 模式下 `Tab` 补全命令名。`Ctrl+c` 在任何
@@ -128,7 +128,7 @@ daemon 返回失败时输出 `{"ok":false,"error":"..."}` 并返回非 0，socke
 | `move <from> <to>` / `queue-up` / `queue-down` | 移动队列项 |
 | `search <查询>` | 搜索歌曲并列出结果；结果可能仍在加载，查看 `pending` |
 | `playlist <查询>` | 搜索歌单并列出结果 |
-| `daily` / `liked` | 开始日推 / 喜欢的音乐 |
+| `daily` / `liked` / `album [current]` | 开始日推 / 喜欢的音乐 / 打开选中或当前专辑 |
 | `library` | 同 `playlists`，切换并列出页面 |
 | `queue` / `playlists` / `albums` / `now` | 切换并列出页面 |
 | `tab <1-6>` | 切换到指定页面 |

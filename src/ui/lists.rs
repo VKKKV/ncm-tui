@@ -39,6 +39,12 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, view: &View<'_>) {
     let mut spans = vec![Span::styled(label, BOLD), Span::raw("  ")];
     let empty = if view.tab == 4 && view.lists_hint.is_some_and(|hint| hint.contains("loading")) {
         "Loading album…"
+    } else if view.tab == 4
+        && view
+            .lists_hint
+            .is_some_and(|hint| hint.contains("load failed"))
+    {
+        "Failed to load album"
     } else {
         empty
     };
@@ -185,7 +191,7 @@ const KEYMAP: &[&str] = &[
     "FOCUS   h rail · l main",
     "MOVE    j/k · gg/G · {n}gg/G · Ctrl-u/d",
     "JUMP    / then n/N · g. playing row",
-    "OPEN    Enter · A album · Esc back",
+    "OPEN    Enter · A album · gA playing album · Esc back",
     "SEARCH  / jump lyrics/list · 2 songs",
     "PLAY    Space · [ ] · ←/→ · +/− · {n}",
     "MUSIC   i/a enter · h/l prev/next · j/k volume · H/L seek · Space play · Esc exit",
@@ -198,7 +204,7 @@ const COMMANDS: &[&str] = &[
     ":q :quit :qa :tab <n> :refresh",
     ":play :pause :next [n] :prev [n]",
     ":seek <s>|+s|-s  :vol <n>|+n|-n",
-    ":search <q>  :playlist <query>  :album",
+    ":search <q>  :playlist <query>  :album [current]",
     ":daily :liked :library :add :clear :like :fav",
     ":now :queue :lists :albums :help :back",
     ":setup :login",

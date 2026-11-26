@@ -93,6 +93,7 @@ struct AlbumView {
     album: Album,
     tracks: Vec<Track>,
     loading: bool,
+    error: Option<String>,
     generation: u64,
 }
 
@@ -401,13 +402,18 @@ impl App {
             playlist_title: self.playlist_context().map(|list| list.title.as_str()),
             playlist_label: "PLAYLIST",
             album_title: self.album_title(),
-            lists_title: self
-                .album_view
-                .as_ref()
-                .map(|view| view.album.title.as_str()),
+            lists_title: self.album_view.as_ref().map(|view| {
+                if view.album.title.is_empty() {
+                    "Album"
+                } else {
+                    view.album.title.as_str()
+                }
+            }),
             lists_hint: self.album_view.as_ref().map(|view| {
                 if view.loading {
                     "loading… · F favorite · Esc back"
+                } else if view.error.is_some() {
+                    "load failed · r retry · Esc back"
                 } else {
                     "F favorite · Esc back"
                 }
@@ -856,6 +862,14 @@ impl App {
                     {
                         view.album.id = id;
                     }
+                    if view.album.title.is_empty()
+                        && let Some(title) = tracks
+                            .iter()
+                            .find(|track| !track.album.is_empty())
+                            .map(|track| track.album.clone())
+                    {
+                        view.album.title = title;
+                    }
                     if non_empty_cover(view.album.cover.as_deref()).is_none()
                         && resolved_cover.is_some()
                     {
@@ -863,6 +877,7 @@ impl App {
                     }
                     view.tracks = tracks;
                     view.loading = false;
+                    view.error = None;
                     if !album_id.is_empty() && resolved_cover.is_some() {
                         for saved in &mut self.saved_albums {
                             if saved.id == album_id
@@ -1233,6 +1248,7 @@ impl App {
                     .filter(|view| view.generation == generation)
                 {
                     view.loading = false;
+                    view.error = Some(text.clone());
                     self.update_rows();
                     self.message = Some(format!("Album: {text}"));
                 }
@@ -1895,7 +1911,7 @@ impl App {
             self.message = Some("Nothing is playing".into());
             return;
         };
-        if track.album.is_empty() {
+        if track.album_id.is_empty() && track.album.is_empty() {
             self.message = Some("Current track has no album information".into());
             return;
         }
@@ -1919,12 +1935,18 @@ impl App {
             album: album.clone(),
             tracks: Vec::new(),
             loading: true,
+            error: None,
             generation,
         });
         self.selected[ALBUMS] = 0;
         self.switch_tab(ALBUMS);
         self.update_rows();
-        self.message = Some(format!("Loading album: {}", album.title));
+        let title = if album.title.is_empty() {
+            "Album"
+        } else {
+            album.title.as_str()
+        };
+        self.message = Some(format!("Loading album: {title}"));
         self.enqueue(Request::AlbumTracks(album), generation);
     }
 
@@ -2219,6 +2241,7 @@ impl App {
                 }
             }
             Action::Album => self.open_selected_album(),
+            Action::CurrentAlbum => self.open_current_album(),
             Action::Favorite => self.favorite_selected_album(),
             Action::Like => self.like_selected(),
             Action::Current => self.jump_current(),
@@ -2738,6 +2761,7 @@ impl App {
             ALBUMS => {
                 if let Some(view) = self.album_view.as_mut() {
                     view.loading = true;
+                    view.error = None;
                     let album = view.album.clone();
                     let generation = view.generation;
                     self.enqueue(Request::AlbumTracks(album), generation);
@@ -2859,7 +2883,9 @@ impl App {
             "daily" => self.play_daily(),
             "liked" => self.play_liked(),
             "library" => self.load_lists(),
-            "album" => self.open_selected_album(),
+            "album" if arg == "current" => self.open_current_album(),
+            "album" if arg.is_empty() => self.open_selected_album(),
+            "album" => self.message = Some("Usage: :album [current]".into()),
             "login" | "setup" => self.setup = true,
             "refresh" => self.refresh(),
             _ => self.message = Some(format!("Unknown or incomplete command: :{verb}")),

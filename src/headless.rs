@@ -423,7 +423,13 @@ fn dispatch(app: &mut App, line: &str) -> Value {
             status(app)
         }
         "album" => {
-            app.command("album");
+            if argument == "current" {
+                app.command("album current");
+            } else if argument.is_empty() {
+                app.command("album");
+            } else {
+                return error("usage: album [current]");
+            }
             settle(app);
             status(app)
         }
@@ -618,7 +624,7 @@ fn help() -> Value {
             "remove [index] | move <from> <to> | queue-up | queue-down",
             "search <query>",
             "playlist <query>",
-            "daily | liked | album | refresh",
+            "daily | liked | album [current] | refresh",
             "library (alias: playlists) | queue | playlists | albums | now",
             "tab <1-6>",
             "select <index> | goto <index> | current | open (alias: enter) | back",
