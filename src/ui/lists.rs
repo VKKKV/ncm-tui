@@ -82,7 +82,8 @@ pub(super) fn rows(frame: &mut Frame, area: Rect, view: &View<'_>, empty: &str) 
         .saturating_sub(height / 2)
         .min(view.rows.len().saturating_sub(height));
     let columns = area.width;
-    let duration_width = if columns >= 20 { 7 } else { 0 };
+    let has_duration = view.rows.iter().any(|item| item.duration.is_some());
+    let duration_width = if columns >= 20 && has_duration { 7 } else { 0 };
     let detail_width = if columns >= 32 {
         (columns - duration_width) / 2
     } else {
