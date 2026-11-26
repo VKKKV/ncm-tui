@@ -570,17 +570,17 @@ impl Backend for NcmApi {
                 let Some(uid) = self.user_id.as_deref() else {
                     return Err(Error::InvalidRequest("Sign in to like songs".into()));
                 };
-                let liked = !self.liked.contains(id);
-                self.api.set_liked(uid, id, liked)?;
-                if self.liked_loaded {
-                    if liked {
-                        self.liked.insert(id.clone());
-                    } else {
-                        self.liked.remove(id);
-                    }
-                } else if let Ok(ids) = self.api.liked_ids(uid) {
+                if !self.liked_loaded {
+                    let ids = self.api.liked_ids(uid)?;
                     self.liked = ids.into_iter().collect();
                     self.liked_loaded = true;
+                }
+                let liked = !self.liked.contains(id);
+                self.api.set_liked(uid, id, liked)?;
+                if liked {
+                    self.liked.insert(id.clone());
+                } else {
+                    self.liked.remove(id);
                 }
                 Ok(Reply::Ack)
             }
