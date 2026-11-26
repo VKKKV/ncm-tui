@@ -77,7 +77,7 @@ struct Screen {
 }
 
 impl Screen {
-    fn new(area: Rect) -> Self {
+    fn new(area: Rect, show_covers: bool) -> Self {
         let (top, rest) = take_rows(area, u16::from(area.height > 1));
         let (rule, rest) = take_rows(rest, u16::from(area.height >= 6));
         let (body, bottom) = take_rows(rest, rest.height.saturating_sub(1));
@@ -86,7 +86,9 @@ impl Screen {
         } else {
             take_cols(body, 22)
         };
-        let cover_width = if area.width >= WIDE {
+        let cover_width = if !show_covers {
+            0
+        } else if area.width >= WIDE {
             WIDE_COVER
         } else if area.width >= COMPACT {
             COMPACT_COVER
@@ -137,13 +139,13 @@ pub fn page_size(height: u16, width: u16) -> usize {
     if width == 0 {
         return 0;
     }
-    let screen = Screen::new(Rect::new(0, 0, width, height));
+    let screen = Screen::new(Rect::new(0, 0, width, height), true);
     let (_, body, _) = center_sections(screen.center, screen.covers.is_empty(), true, false, true);
     usize::from(body.height.saturating_sub(1))
 }
 
 pub(crate) fn help_max_offset(help: &KeymapHelp, height: u16, width: u16) -> usize {
-    let screen = Screen::new(Rect::new(0, 0, width, height));
+    let screen = Screen::new(Rect::new(0, 0, width, height), false);
     if screen.center.is_empty() {
         return 0;
     }
@@ -151,7 +153,7 @@ pub(crate) fn help_max_offset(help: &KeymapHelp, height: u16, width: u16) -> usi
 }
 
 pub(crate) fn help_page_size(height: u16, width: u16) -> usize {
-    let screen = Screen::new(Rect::new(0, 0, width, height));
+    let screen = Screen::new(Rect::new(0, 0, width, height), false);
     usize::from(screen.center.height)
 }
 
@@ -160,7 +162,9 @@ pub fn draw(frame: &mut Frame, view: &View<'_>) {
     if area.is_empty() {
         return;
     }
-    let screen = Screen::new(area);
+    let show_setup =
+        view.show_setup || (view.tab != 5 && matches!(view.status, BackendStatus::Setup(_)));
+    let screen = Screen::new(area, show_setup || view.tab != 5);
     frame.render_widget(Block::default().style(Style::new().bg(theme::BG)), area);
     status::top(frame, screen.top, view.status);
     let mut rule = theme::rule(screen.rule.width);
@@ -172,7 +176,7 @@ pub fn draw(frame: &mut Frame, view: &View<'_>) {
     cover::sidebar(frame, screen.covers, area.width >= WIDE, view);
     status::bottom(frame, screen.bottom, view);
 
-    if view.show_setup || (view.tab != 5 && matches!(view.status, BackendStatus::Setup(_))) {
+    if show_setup {
         lists::setup(frame, screen.center, view);
         return;
     }
