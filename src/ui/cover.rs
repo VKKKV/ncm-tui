@@ -26,7 +26,7 @@ pub(super) fn panel(
     let height = image_height + 1;
     let y = area.y + area.height.saturating_sub(height) / 2;
     let x = area.x + area.width.saturating_sub(image_width) / 2;
-    let heading = Rect::new(x, y, image_width, 1);
+    let heading = Rect::new(area.x, y, area.width, 1);
     let body = Rect::new(x, y + 1, image_width, image_height);
     let heading_line = if loading {
         Line::from(vec![Span::styled(label, MUTED), Span::styled(" …", MUTED)])
