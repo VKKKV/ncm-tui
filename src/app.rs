@@ -21,6 +21,9 @@ use crate::{
 };
 
 const POLL: Duration = Duration::from_millis(1750);
+const SPINNER_DELAY: Duration = Duration::from_millis(250);
+const SPINNER_STEP: Duration = Duration::from_millis(100);
+const SPINNER_FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const STALL_AFTER: Duration = Duration::from_secs(5);
 const BUFFER_RETRY: Duration = Duration::from_secs(4);
 const RESUME_GRACE: Duration = Duration::from_secs(6);
@@ -247,7 +250,10 @@ pub struct App {
     image_picker: Option<Picker>,
     jobs: VecDeque<Work>,
     in_flight: bool,
+    in_flight_poll: bool,
     in_flight_toggle: bool,
+    activity_since: Option<Instant>,
+    spinner_frame: Option<usize>,
     desired_paused: Option<bool>,
     desired_volume: Option<u8>,
     send: Option<mpsc::Sender<Work>>,
@@ -340,7 +346,10 @@ impl App {
             image_picker: None,
             jobs: VecDeque::new(),
             in_flight: false,
+            in_flight_poll: false,
             in_flight_toggle: false,
+            activity_since: None,
+            spinner_frame: None,
             desired_paused: None,
             desired_volume: None,
             send: Some(send),
@@ -387,6 +396,7 @@ impl App {
                 || !self.jobs.is_empty()
                 || self.album.busy
                 || self.playlist.busy,
+            spinner: self.spinner_frame.map(|index| SPINNER_FRAMES[index]),
             buffering: !matches!(self.buffer, BufferState::Idle),
             playlist_title: self.playlist_context().map(|list| list.title.as_str()),
             playlist_label: "PLAYLIST",
@@ -442,6 +452,7 @@ impl App {
         match self.recv.try_recv() {
             Ok((work, result)) => {
                 self.in_flight = false;
+                self.in_flight_poll = false;
                 if work.epoch == self.epoch {
                     self.complete(work, result, now);
                 }
@@ -456,14 +467,16 @@ impl App {
             Err(mpsc::TryRecvError::Empty) => {}
         }
         if !self.in_flight && self.send.is_some() {
+            let mut is_poll = false;
             let work = self.jobs.pop_front().or_else(|| {
-                (now >= self.next_poll
+                let poll = now >= self.next_poll
                     && self.probed
                     && !matches!(
                         self.status,
                         BackendStatus::Setup(_) | BackendStatus::Checking
-                    ))
-                .then_some(Work {
+                    );
+                is_poll = poll;
+                poll.then_some(Work {
                     request: Request::State,
                     generation: 0,
                     epoch: self.epoch,
@@ -480,13 +493,35 @@ impl App {
                     .is_some_and(|send| send.send(work).is_ok())
                 {
                     self.in_flight = true;
+                    self.in_flight_poll = is_poll;
                     self.in_flight_toggle = is_toggle;
                 } else {
                     self.next_poll = now + POLL;
                     self.disconnect_worker();
                 }
-                dirty = true;
+                if !is_poll {
+                    dirty = true;
+                }
             }
+        }
+        let working = (self.in_flight && !self.in_flight_poll)
+            || !self.jobs.is_empty()
+            || self.album.busy
+            || self.playlist.busy;
+        let next_frame = if working {
+            let since = *self.activity_since.get_or_insert(now);
+            let elapsed = now.saturating_duration_since(since);
+            (elapsed >= SPINNER_DELAY).then(|| {
+                ((elapsed - SPINNER_DELAY).as_millis() / SPINNER_STEP.as_millis()) as usize
+                    % SPINNER_FRAMES.len()
+            })
+        } else {
+            self.activity_since = None;
+            None
+        };
+        if next_frame != self.spinner_frame {
+            self.spinner_frame = next_frame;
+            dirty = true;
         }
         dirty
     }
@@ -566,6 +601,8 @@ impl App {
         self.status = BackendStatus::Setup(reason);
         self.probed = false;
         self.desired_paused = None;
+        self.activity_since = None;
+        self.spinner_frame = None;
         self.jobs.clear();
         self.lists_opened = false;
         self.playback = Playback::default();
@@ -597,7 +634,10 @@ impl App {
 
     fn disconnect_worker(&mut self) {
         self.in_flight = false;
+        self.in_flight_poll = false;
         self.in_flight_toggle = false;
+        self.activity_since = None;
+        self.spinner_frame = None;
         self.desired_paused = None;
         self.send = None;
         self.jobs.clear();
@@ -637,7 +677,10 @@ impl App {
                 self.recv = recv;
                 self.worker = Some(worker);
                 self.in_flight = false;
+                self.in_flight_poll = false;
                 self.in_flight_toggle = false;
+                self.activity_since = None;
+                self.spinner_frame = None;
                 self.desired_paused = None;
                 self.probed = false;
                 self.status = BackendStatus::Checking;

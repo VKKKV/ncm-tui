@@ -102,11 +102,14 @@ pub(super) fn bottom(frame: &mut Frame, area: Rect, view: &View<'_>) {
     };
     let raw_mode = clean(view.mode).to_ascii_uppercase();
     let mode_style = mode_style(&raw_mode);
-    let pending = if view.pending { "·" } else { " " };
+    let mut spinner_buf = [0u8; 4];
+    let spinner = view
+        .spinner
+        .map_or(" ", |ch| ch.encode_utf8(&mut spinner_buf));
     let mut left = vec![
         Span::styled(raw_mode, mode_style),
         Span::raw(" "),
-        Span::styled(pending, MUTED),
+        Span::styled(spinner.to_owned(), TEXT),
     ];
     if let Some(cmd) = view.showcmd.as_deref().map(clean)
         && !cmd.is_empty()

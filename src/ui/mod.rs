@@ -33,6 +33,7 @@ pub struct View<'a> {
     pub notice: Option<&'a str>,
     pub message: Option<&'a str>,
     pub pending: bool,
+    pub spinner: Option<char>,
     pub buffering: bool,
     pub playlist_title: Option<&'a str>,
     pub playlist_label: &'a str,
