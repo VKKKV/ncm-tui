@@ -616,7 +616,7 @@ impl App {
         let generation = work.generation;
         if (matches!(request, Search(_)) && generation != self.generation)
             || (matches!(request, SearchPlaylist(_)) && generation != self.playlist_generation)
-            || matches!(&request, Lyrics(id) if self.playback.track.as_ref().is_none_or(|track| &track.id != id))
+            || matches!(&request, Lyrics(id) if self.playback.track.as_ref().is_none_or(|track| track.like_id() != id))
         {
             return;
         }
@@ -1163,8 +1163,12 @@ impl App {
             self.lyrics.clear();
             self.jobs
                 .retain(|job| !matches!(job.request, Request::Lyrics(_)));
-            if let Some(track) = playback.track.as_ref().filter(|track| !track.id.is_empty()) {
-                self.enqueue(Request::Lyrics(track.id.clone()), 0);
+            if let Some(track) = playback
+                .track
+                .as_ref()
+                .filter(|track| !track.like_id().is_empty())
+            {
+                self.enqueue(Request::Lyrics(track.like_id().to_owned()), 0);
             }
         }
         if changed_track || self.playback.queue_len != playback.queue_len {
@@ -2827,6 +2831,36 @@ mod tests {
                 .iter()
                 .any(|job| matches!(&job.request, Request::Lyrics(id) if id == "two"))
         );
+
+        app.jobs.clear();
+        app.update_playback(
+            Playback {
+                track: Some(Track {
+                    id: "encrypted-a".into(),
+                    original_id: "186016".into(),
+                    ..Track::default()
+                }),
+                ..Playback::default()
+            },
+            now + POLL * 2,
+        );
+        assert!(
+            app.jobs
+                .iter()
+                .any(|job| matches!(&job.request, Request::Lyrics(id) if id == "186016"))
+        );
+        app.complete(
+            Work {
+                request: Request::Lyrics("186016".into()),
+                generation: 0,
+            },
+            Ok(Reply::Lyrics(vec![Lyric {
+                at: 1.0,
+                text: "numeric lyric".into(),
+            }])),
+            now + POLL * 2,
+        );
+        assert_eq!(app.lyrics.len(), 1);
     }
 
     #[test]

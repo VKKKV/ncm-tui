@@ -372,12 +372,13 @@ impl NcmApi {
     }
 
     fn load_track(&mut self, track: &Track) -> Result<(), Error> {
-        if !track.playable || track.id.is_empty() {
+        if !track.playable || track.like_id().is_empty() {
             return Err(Error::InvalidRequest("This track is unavailable".into()));
         }
-        let mut url = self.api.stream_url(&track.id)?;
-        if url.is_none() && !track.original_id.is_empty() && track.original_id != track.id {
-            url = self.api.stream_url(&track.original_id)?;
+        let primary = track.like_id();
+        let mut url = self.api.stream_url(primary)?;
+        if url.is_none() && !track.id.is_empty() && primary != track.id {
+            url = self.api.stream_url(&track.id)?;
         }
         let url = url.ok_or_else(|| Error::InvalidResponse("No playback URL".into()))?;
         self.player.play(&url, 0.0)
@@ -941,6 +942,7 @@ mod tests {
         anonymous: std::sync::Arc<std::sync::atomic::AtomicBool>,
         fail_stream_for: Option<String>,
         numeric_stream_only: bool,
+        stream_calls: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         probe_mode: FakeProbe,
     }
 
@@ -1013,6 +1015,7 @@ mod tests {
         }
 
         fn stream_url(&mut self, id: &str) -> Result<Option<String>, Error> {
+            self.stream_calls.lock().unwrap().push(id.to_owned());
             if self.fail_stream_for.as_deref() == Some(id)
                 || (self.numeric_stream_only
                     && (id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit())))
@@ -1438,7 +1441,7 @@ mod tests {
     }
 
     #[test]
-    fn load_track_falls_back_to_original_id_when_encrypted_id_has_no_stream_url() {
+    fn load_track_prefers_original_id_before_encrypted_id() {
         let track = Track {
             id: "encrypted-a".into(),
             original_id: "186016".into(),
@@ -1453,6 +1456,7 @@ mod tests {
             numeric_stream_only: true,
             ..FakeApi::default()
         };
+        let stream_calls = std::sync::Arc::clone(&api.stream_calls);
         let mut backend = NcmApi::with_parts(Box::new(api), Box::new(player));
         backend.call(&Request::Play(track.clone())).unwrap();
         let Reply::State(state) = backend.call(&Request::State).unwrap() else {
@@ -1463,9 +1467,31 @@ mod tests {
             state.track.as_ref().map(|track| track.id.as_str()),
             Some("encrypted-a")
         );
+        assert_eq!(stream_calls.lock().unwrap().as_slice(), ["186016"]);
         assert_eq!(
             played.lock().unwrap().as_slice(),
             ["http://example.test/186016.mp3"]
+        );
+
+        let fallback_api = FakeApi {
+            fail_stream_for: Some("186016".into()),
+            ..FakeApi::default()
+        };
+        let fallback_calls = std::sync::Arc::clone(&fallback_api.stream_calls);
+        let fallback_player = FakePlayer::default();
+        let fallback_played = std::sync::Arc::clone(&fallback_player.played);
+        let mut fallback_backend =
+            NcmApi::with_parts(Box::new(fallback_api), Box::new(fallback_player));
+        fallback_backend
+            .call(&Request::Play(track.clone()))
+            .unwrap();
+        assert_eq!(
+            fallback_calls.lock().unwrap().as_slice(),
+            ["186016", "encrypted-a"]
+        );
+        assert_eq!(
+            fallback_played.lock().unwrap().as_slice(),
+            ["http://example.test/encrypted-a.mp3"]
         );
 
         let failing_api = FakeApi {
@@ -1473,9 +1499,14 @@ mod tests {
             fail_stream_for: Some("186016".into()),
             ..FakeApi::default()
         };
+        let failing_calls = std::sync::Arc::clone(&failing_api.stream_calls);
         let mut failing_backend =
             NcmApi::with_parts(Box::new(failing_api), Box::new(FakePlayer::default()));
         let err = failing_backend.call(&Request::Play(track)).unwrap_err();
+        assert_eq!(
+            failing_calls.lock().unwrap().as_slice(),
+            ["186016", "encrypted-a"]
+        );
         assert!(
             matches!(err, Error::InvalidResponse(ref message) if message == "No playback URL"),
             "unexpected error: {err:?}"
