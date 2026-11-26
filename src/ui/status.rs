@@ -38,6 +38,66 @@ fn mode_style(mode: &str) -> Style {
     }
 }
 
+fn mode_left(mode: &str, spinner: Option<char>) -> Vec<Span<'static>> {
+    let raw_mode = clean(mode).to_ascii_uppercase();
+    let style = mode_style(&raw_mode);
+    let mut spinner_buf = [0u8; 4];
+    let spinner = spinner.map_or(" ", |ch| ch.encode_utf8(&mut spinner_buf));
+    vec![
+        Span::styled(raw_mode, style),
+        Span::raw(" "),
+        Span::styled(spinner.to_owned(), TEXT),
+    ]
+}
+
+fn render_bar(frame: &mut Frame, area: Rect, mut left: Vec<Span<'_>>, right: &str) {
+    let total_width = usize::from(area.width);
+    let left_width: usize = left.iter().map(Span::width).sum();
+    let right_width = Span::raw(right).width();
+    if left_width + 1 + right_width <= total_width {
+        let gap = total_width - left_width - right_width;
+        left.push(Span::raw(" ".repeat(gap)));
+        left.push(Span::styled(right.to_owned(), MUTED));
+        frame.render_widget(Line::from(left), area);
+    } else if right_width <= total_width {
+        let gap = total_width - right_width;
+        frame.render_widget(
+            Line::from(vec![
+                Span::raw(" ".repeat(gap)),
+                Span::styled(right.to_owned(), MUTED),
+            ]),
+            area,
+        );
+    } else {
+        frame.render_widget(Line::from(left), area);
+    }
+}
+
+fn music(frame: &mut Frame, area: Rect, view: &View<'_>) {
+    let left = mode_left("MUSIC", view.spinner);
+    let left_width: usize = left.iter().map(Span::width).sum();
+    let total_width = usize::from(area.width);
+    let hints = [
+        "h/l prev·next  j/k vol  H/L ±5s  Space play  Esc exit",
+        "h/l prev·next  j/k vol  Space play  Esc exit",
+        "h/l prev·next  Space play  Esc exit",
+        "Space play  Esc exit",
+        "Esc exit",
+    ];
+    let picked = hints
+        .iter()
+        .copied()
+        .find(|hint| left_width + 2 + Span::raw(*hint).width() <= total_width)
+        .or_else(|| {
+            hints
+                .iter()
+                .copied()
+                .find(|hint| left_width + 1 + Span::raw(*hint).width() <= total_width)
+        })
+        .unwrap_or("Esc exit");
+    render_bar(frame, area, left, picked);
+}
+
 pub(super) fn bottom(frame: &mut Frame, area: Rect, view: &View<'_>) {
     if view.confirm_clear {
         frame.render_widget(
@@ -47,13 +107,7 @@ pub(super) fn bottom(frame: &mut Frame, area: Rect, view: &View<'_>) {
         return;
     }
     if view.mode.eq_ignore_ascii_case("MUSIC") {
-        frame.render_widget(
-            Line::styled(
-                "MUSIC  h/l prev·next  j/k vol  H/L ±5s  Space play  Esc exit",
-                MUTED,
-            ),
-            area,
-        );
+        music(frame, area, view);
         return;
     }
     if let Some((buffer, cursor)) = view.editor {
@@ -100,17 +154,7 @@ pub(super) fn bottom(frame: &mut Frame, area: Rect, view: &View<'_>) {
     } else {
         "FOCUS main"
     };
-    let raw_mode = clean(view.mode).to_ascii_uppercase();
-    let mode_style = mode_style(&raw_mode);
-    let mut spinner_buf = [0u8; 4];
-    let spinner = view
-        .spinner
-        .map_or(" ", |ch| ch.encode_utf8(&mut spinner_buf));
-    let mut left = vec![
-        Span::styled(raw_mode, mode_style),
-        Span::raw(" "),
-        Span::styled(spinner.to_owned(), TEXT),
-    ];
+    let mut left = mode_left(view.mode, view.spinner);
     if let Some(cmd) = view.showcmd.as_deref().map(clean)
         && !cmd.is_empty()
     {
@@ -140,33 +184,17 @@ pub(super) fn bottom(frame: &mut Frame, area: Rect, view: &View<'_>) {
                 .iter()
                 .find(|text| left_width + 1 + Span::raw(text.as_str()).width() <= total_width)
         });
-    if let Some(right) = picked {
-        let right_width = Span::raw(right.as_str()).width();
-        let gap = total_width.saturating_sub(left_width + right_width);
-        left.push(Span::raw(" ".repeat(gap)));
-        left.push(Span::styled(right.clone(), MUTED));
-        frame.render_widget(Line::from(left), area);
-        return;
-    }
-    let minimal = &tiers[4];
-    let minimal_width = Span::raw(minimal.as_str()).width();
-    if minimal_width <= total_width {
-        let gap = total_width - minimal_width;
-        let line = Line::from(vec![
-            Span::raw(" ".repeat(gap)),
-            Span::styled(minimal.clone(), MUTED),
-        ]);
-        frame.render_widget(line, area);
-        return;
-    }
-    let clock_only_width = Span::raw(clock.as_str()).width();
-    if clock_only_width <= total_width {
-        let gap = total_width - clock_only_width;
-        let line = Line::from(vec![Span::raw(" ".repeat(gap)), Span::styled(clock, MUTED)]);
-        frame.render_widget(line, area);
-        return;
-    }
-    frame.render_widget(Line::from(left), area);
+    let right = picked.map_or_else(
+        || {
+            if Span::raw(tiers[4].as_str()).width() <= total_width {
+                tiers[4].as_str()
+            } else {
+                clock.as_str()
+            }
+        },
+        String::as_str,
+    );
+    render_bar(frame, area, left, right);
 }
 
 fn editor(frame: &mut Frame, area: Rect, mode: &str, buffer: &str, cursor: usize) {
