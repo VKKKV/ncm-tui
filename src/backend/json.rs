@@ -14,7 +14,15 @@ fn field<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
         value.as_object()?.iter().find_map(|(key, child)| {
             if matches!(
                 key.as_str(),
-                "album" | "al" | "artist" | "artists" | "ar" | "creator" | "playlist" | "queue"
+                "album"
+                    | "al"
+                    | "artist"
+                    | "artists"
+                    | "ar"
+                    | "creator"
+                    | "playlist"
+                    | "queue"
+                    | "originSongSimpleData"
             ) {
                 return None;
             }
@@ -29,6 +37,10 @@ fn scalar(value: &Value) -> Option<String> {
         Value::Number(n) => Some(n.to_string()),
         _ => None,
     }
+}
+
+fn top_text(value: &Value, keys: &[&str]) -> Option<String> {
+    object_field(value, keys).and_then(scalar)
 }
 
 fn text(value: &Value, keys: &[&str]) -> Option<String> {
@@ -67,15 +79,9 @@ fn artist(value: &Value) -> Option<String> {
 }
 
 fn id(value: &Value, aliases: &[&str]) -> String {
-    let plain = text(value, &["id"]);
-    let encrypted = text(value, &["encryptedId", "encrypted_id", "resourceId"])
-        .or_else(|| text(value, aliases));
-    let original = text(value, &["originalId", "original_id"]).or_else(|| {
-        plain
-            .as_ref()
-            .filter(|id| id.bytes().all(|b| b.is_ascii_digit()))
-            .cloned()
-    });
+    let encrypted = top_text(value, &["encryptedId", "encrypted_id", "resourceId"]);
+    let plain = top_text(value, &["id"]).or_else(|| top_text(value, aliases));
+    let original = top_text(value, &["originalId", "original_id"]);
     encrypted.or(plain).or(original).unwrap_or_default()
 }
 
@@ -119,13 +125,34 @@ fn duration(value: &Value) -> Option<f64> {
 }
 
 fn track(value: &Value) -> Option<Track> {
-    let id = id(value, &["songId", "trackId"]);
-    // Account APIs (red heart, liked-list membership) use the numeric original
-    // ID; newer search responses expose an encrypted resource ID in `id`.
-    let original_id = text(value, &["originalId", "original_id"])
+    let id_source = value
+        .get("song")
+        .filter(|inner| {
+            inner.is_object()
+                && object_field(
+                    value,
+                    &[
+                        "id",
+                        "encryptedId",
+                        "encrypted_id",
+                        "resourceId",
+                        "songId",
+                        "trackId",
+                        "originalId",
+                        "original_id",
+                    ],
+                )
+                .is_none()
+        })
+        .unwrap_or(value);
+    let id = id(id_source, &["songId", "trackId"]);
+    // Account APIs (red heart, liked-list membership) and stream lookup use the
+    // top-level numeric original ID; never recurse into nested originSongSimpleData.
+    let original_id = top_text(id_source, &["originalId", "original_id"])
         .or_else(|| {
             ["id", "songId", "trackId"].iter().find_map(|key| {
-                text(value, &[*key]).filter(|id| id.bytes().all(|byte| byte.is_ascii_digit()))
+                top_text(id_source, &[*key])
+                    .filter(|id| id.bytes().all(|byte| byte.is_ascii_digit()))
             })
         })
         .unwrap_or_default();
@@ -491,5 +518,40 @@ mod tests {
             Some("https://example.test/al.jpg")
         );
         assert_eq!(parsed_tracks[0].album_id, "20");
+    }
+
+    #[test]
+    fn cloudsearch_cover_track_ignores_nested_origin_song_id() {
+        let payload = serde_json::json!({
+            "code": 200,
+            "result": {
+                "songs": [
+                    {
+                        "id": 2668397359_u64,
+                        "name": "晴天 (原唱 周杰伦)",
+                        "ar": [{"id": 1, "name": "RyaVocal"}],
+                        "al": {"id": 2, "name": "晴天", "picUrl": "https://example.test/cover.jpg"},
+                        "dt": 270000,
+                        "originSongSimpleData": {
+                            "songId": 186016,
+                            "name": "晴天",
+                            "artists": [{"id": 6452, "name": "周杰伦"}],
+                            "albumMeta": {"id": 18903, "name": "叶惠美"}
+                        }
+                    },
+                    {
+                        "id": "encrypted-cover",
+                        "name": "晴天 (翻唱)",
+                        "originSongSimpleData": {"songId": 186016}
+                    }
+                ]
+            }
+        });
+        let parsed = tracks(&payload).unwrap();
+        assert_eq!(parsed[0].id, "2668397359");
+        assert_eq!(parsed[0].original_id, "2668397359");
+        assert_eq!(parsed[0].like_id(), "2668397359");
+        assert_eq!(parsed[1].id, "encrypted-cover");
+        assert_eq!(parsed[1].original_id, "");
     }
 }
