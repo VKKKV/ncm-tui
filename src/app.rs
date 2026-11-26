@@ -2289,6 +2289,8 @@ impl App {
                 seconds = seconds.min(duration);
             }
             self.progress = None;
+            self.playback.position = seconds;
+            self.sampled = Instant::now();
             self.enqueue(Request::Seek(seconds), 0);
         } else {
             self.message = Some("Seek needs seconds".into());
