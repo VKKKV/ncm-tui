@@ -668,13 +668,17 @@ impl Backend for NcmApi {
                     if current > *index {
                         self.index = Some(current - 1);
                     } else if removing_current {
-                        if self.queue.is_empty() {
-                            self.player.stop()?;
+                        if *index < self.queue.len() {
+                            if let Err(error) = self.play_index(*index) {
+                                self.index = None;
+                                self.loaded_at = None;
+                                let _ = self.player.stop();
+                                return Err(error);
+                            }
+                        } else {
                             self.index = None;
                             self.loaded_at = None;
-                        } else {
-                            let next = (*index).min(self.queue.len() - 1);
-                            self.play_index(next)?;
+                            self.player.stop()?;
                         }
                     }
                 }
