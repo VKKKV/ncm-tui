@@ -91,8 +91,10 @@ pub(super) fn rows(frame: &mut Frame, area: Rect, view: &View<'_>, empty: &str) 
         }
         let marker = if focused { "▌" } else { " " };
         let marker_style = if focused { RED } else { style };
+        // Use U+25B8 (EAW=N, non-emoji) instead of U+25B6 so terminals never render
+        // the current-track cue as 2 cells wide and shift the rest of the row right.
         let state = if item.current {
-            "▶"
+            "▸"
         } else if !item.playable {
             "×"
         } else {
@@ -100,13 +102,16 @@ pub(super) fn rows(frame: &mut Frame, area: Rect, view: &View<'_>, empty: &str) 
         };
         let (title, rest) = take_cols(row_area, columns - detail_width - duration_width);
         let (detail, duration) = take_cols(rest, detail_width);
+        let (marker_col, title_rest) = take_cols(title, 1);
+        let (state_col, title_rest) = take_cols(title_rest, 1);
+        let (_, title_text) = take_cols(title_rest, 1);
         let secondary = if focused {
             MUTED.add_modifier(Modifier::BOLD)
         } else {
             MUTED
         };
         let title_gap = usize::from(detail_width > 0);
-        let title_max = usize::from(title.width).saturating_sub(3 + title_gap);
+        let title_max = usize::from(title_text.width).saturating_sub(title_gap);
         let detail_gap = usize::from(
             duration_width > 0
                 && item.duration.is_some_and(|seconds| {
@@ -114,15 +119,9 @@ pub(super) fn rows(frame: &mut Frame, area: Rect, view: &View<'_>, empty: &str) 
                 }),
         );
         let detail_max = usize::from(detail.width).saturating_sub(detail_gap);
-        frame.render_widget(
-            Line::from(vec![
-                Span::styled(marker, marker_style),
-                Span::styled(state, style),
-                Span::raw(" "),
-                Span::styled(fit(&item.title, title_max), style),
-            ]),
-            title,
-        );
+        frame.render_widget(Line::styled(marker, marker_style), marker_col);
+        frame.render_widget(Line::styled(state, style), state_col);
+        frame.render_widget(Line::styled(fit(&item.title, title_max), style), title_text);
         frame.render_widget(
             Line::styled(fit(&item.detail, detail_max), secondary),
             detail,

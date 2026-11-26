@@ -534,8 +534,8 @@ fn conditional_playlist_panel_and_playlists_playing_markers() {
     view.playlist_art = None;
     let no_art = snapshot(120, 36, &view);
     assert!(!(0..36).any(|y| line(&no_art, y, 86, 34).contains("PLAYLIST")));
-    assert!(line(&no_art, 10, 23, 62).contains("▶ Daily Track"));
-    assert!(line(&no_art, 11, 23, 62).contains("▌▶ Saved Playlist"));
+    assert!(line(&no_art, 10, 23, 62).contains("▸ Daily Track"));
+    assert!(line(&no_art, 11, 23, 62).contains("▌▸ Saved Playlist"));
 
     // Art without title -> PLAYLIST hidden.
     view.playlist_title = None;
@@ -622,5 +622,70 @@ fn list_rows_truncate_with_ellipsis_and_keep_gap_between_title_and_detail() {
                 .count(),
             3
         );
+    }
+}
+
+#[test]
+fn queue_current_marker_keeps_fixed_title_and_detail_columns() {
+    let playback = Playback::default();
+    let rows = vec![
+        Row {
+            title: "Alpha".into(),
+            detail: "Artist A".into(),
+            duration: Some(90.0),
+            playable: true,
+            current: false,
+        },
+        Row {
+            title: "Concierto de Aranjuez: II. Adagio".into(),
+            detail: "Rodrigo".into(),
+            duration: Some(210.0),
+            playable: true,
+            current: true,
+        },
+        Row {
+            title: "Gamma".into(),
+            detail: "Artist C".into(),
+            duration: Some(120.0),
+            playable: false,
+            current: false,
+        },
+    ];
+    let mut view = view(&playback);
+    view.tab = 2;
+    view.rows = &rows;
+
+    for (width, height, title_cols) in [(120, 36, 28u16), (80, 24, 25u16)] {
+        for selected in [0, 1] {
+            view.selected = selected;
+            let screen = snapshot(width, height, &view);
+            // Every row starts its title at center_x + 3 and detail at center_x + title_cols.
+            for (idx, expected_first, expected_detail) in
+                [(0u16, "A", "A"), (1, "C", "R"), (2, "G", "A")]
+            {
+                let y = 10 + idx;
+                let expected_marker = if usize::from(idx) == selected {
+                    "▌"
+                } else {
+                    " "
+                };
+                let expected_state = if idx == 1 {
+                    "▸"
+                } else if idx == 2 {
+                    "×"
+                } else {
+                    " "
+                };
+                assert_eq!(screen[(23, y)].symbol(), expected_marker);
+                assert_eq!(screen[(24, y)].symbol(), expected_state);
+                assert_eq!(
+                    ratatui::text::Span::raw(screen[(24, y)].symbol()).width(),
+                    1
+                );
+                assert_eq!(screen[(25, y)].symbol(), " ");
+                assert_eq!(screen[(26, y)].symbol(), expected_first);
+                assert_eq!(screen[(23 + title_cols, y)].symbol(), expected_detail);
+            }
+        }
     }
 }
