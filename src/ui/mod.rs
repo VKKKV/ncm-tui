@@ -97,7 +97,6 @@ const LIST_HEADER: u16 = NOW_HEADER;
 const INLINE_COVER: u16 = 12;
 
 struct Screen {
-    top: Rect,
     rule: Rect,
     rail: Rect,
     center: Rect,
@@ -107,8 +106,7 @@ struct Screen {
 
 impl Screen {
     fn new(area: Rect, show_covers: bool) -> Self {
-        let (top, rest) = take_rows(area, u16::from(area.height > 1));
-        let (rule, rest) = take_rows(rest, u16::from(area.height >= 6));
+        let (rule, rest) = take_rows(area, u16::from(area.height >= 5));
         let (body, bottom) = take_rows(rest, rest.height.saturating_sub(1));
         let (rail, center, covers) = if area.width < HORIZONTAL {
             let (rail, main) = take_rows(body, 1);
@@ -140,7 +138,6 @@ impl Screen {
             (rail, center, covers)
         };
         Self {
-            top,
             rule,
             rail,
             center,
@@ -237,7 +234,6 @@ pub fn draw(frame: &mut Frame, view: &View<'_>) {
         view.show_setup || (view.tab != 5 && matches!(view.status, BackendStatus::Setup(_)));
     let screen = Screen::new(area, show_setup || view.tab != 5);
     frame.render_widget(Block::default().style(Style::new().bg(theme::BG)), area);
-    status::top(frame, screen.top, view.status);
     let mut rule = theme::rule(screen.rule.width);
     if view.mode.eq_ignore_ascii_case("MUSIC") {
         rule.style = theme::RED;

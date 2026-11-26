@@ -7,20 +7,6 @@ use super::View;
 use super::theme::{BOLD, MUTED, RED, TEXT, clean, time};
 use crate::model::BackendStatus;
 
-fn backend(status: &BackendStatus) -> (&str, Style) {
-    match status {
-        BackendStatus::Checking => ("checking", MUTED),
-        BackendStatus::Ready => ("ncm-tui", TEXT),
-        BackendStatus::Setup(_) => ("setup required", RED),
-        BackendStatus::Error(_) => ("backend error", RED),
-    }
-}
-
-pub(super) fn top(frame: &mut Frame, area: Rect, status: &BackendStatus) {
-    let (backend, style) = backend(status);
-    frame.render_widget(Line::from(vec![Span::styled(backend, style)]), area);
-}
-
 fn mode_style(mode: &str) -> Style {
     match mode {
         "MUSIC" => Style::new()
@@ -121,7 +107,12 @@ pub(super) fn bottom(frame: &mut Frame, area: Rect, view: &View<'_>) {
     } else if view.playback.track.is_some() {
         "paused"
     } else {
-        "stopped"
+        match view.status {
+            BackendStatus::Checking => "checking",
+            BackendStatus::Setup(_) => "setup",
+            BackendStatus::Error(_) => "error",
+            BackendStatus::Ready => "stopped",
+        }
     };
     let state = format!("{playing:<9}");
     let raw_pos = match (view.playback.queue_index, view.playback.queue_len) {
