@@ -125,20 +125,33 @@ pub(super) fn body(frame: &mut Frame, content: Rect, view: &View<'_>) {
     let next = view
         .lyrics
         .partition_point(|lyric| lyric.at <= view.elapsed);
-    let first = next.saturating_sub(1);
-    let max_rows = usize::from(content.height);
-    let mut y = 0usize;
-    for (offset, lyric) in view.lyrics.iter().skip(first).enumerate() {
-        if y >= max_rows {
-            break;
-        }
-        let style = if offset == 0 && next > 0 { BOLD } else { MUTED };
+    let current = next.checked_sub(1);
+    let mut visual = Vec::new();
+    let mut current_span = None;
+    for (index, lyric) in view.lyrics.iter().enumerate() {
+        let is_current = current == Some(index);
+        let start_row = visual.len();
         for line in wrap_text(&lyric.text, content.width) {
-            if y >= max_rows {
-                break;
-            }
-            frame.render_widget(Line::styled(line, style), row(content, y as u16));
-            y += 1;
+            visual.push((line, is_current));
         }
+        if is_current {
+            current_span = Some((start_row, visual.len()));
+        }
+    }
+    let max_rows = usize::from(content.height);
+    let total = visual.len();
+    let scroll = if total <= max_rows {
+        0
+    } else if let Some((cur_start, cur_end)) = current_span {
+        let cur_len = cur_end.saturating_sub(cur_start);
+        cur_start
+            .saturating_sub(max_rows.saturating_sub(cur_len) / 2)
+            .min(total.saturating_sub(max_rows))
+    } else {
+        0
+    };
+    for (y, (line, is_current)) in visual.into_iter().skip(scroll).take(max_rows).enumerate() {
+        let style = if is_current { BOLD } else { MUTED };
+        frame.render_widget(Line::styled(line, style), row(content, y as u16));
     }
 }
