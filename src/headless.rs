@@ -1,11 +1,12 @@
 use std::{
     env, fs,
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, Write},
     os::unix::{
         fs::{FileTypeExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -17,7 +18,7 @@ use crate::input::Action;
 
 const MAX_COMMAND: usize = 8192;
 const SETTLE: Duration = Duration::from_millis(1500);
-const CLIENT_TIMEOUT: Duration = Duration::from_millis(500);
+const CLIENT_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) fn socket_path() -> PathBuf {
     if let Some(path) = env::var_os("NCM_TUI_SOCKET").filter(|path| !path.is_empty()) {
@@ -80,17 +81,31 @@ pub(crate) fn run(mut app: App) -> Result<(), String> {
         .map_err(|error| format!("headless socket: {error}"))?;
     app.resize(120, 36);
     eprintln!("ncm-tui headless: {}", path.display());
+    let (tx, rx) = mpsc::channel::<(UnixStream, String)>();
     while !app.is_quit() && !stop.load(std::sync::atomic::Ordering::Relaxed) {
         app.tick(Instant::now());
         loop {
             match listener.accept() {
                 Ok((stream, _)) => {
-                    if let Err(error) = handle(stream, &mut app) {
-                        eprintln!("ncm-tui headless client: {error}");
-                    }
+                    let tx2 = tx.clone();
+                    thread::spawn(move || {
+                        if let Err(error) = read_command(stream, tx2) {
+                            eprintln!("ncm-tui headless client: {error}");
+                        }
+                    });
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                 Err(error) => return Err(format!("headless socket: {error}")),
+            }
+        }
+        while let Ok((mut stream, command)) = rx.try_recv() {
+            let response = dispatch(&mut app, &command);
+            match serde_json::to_string(&response) {
+                Ok(encoded) => {
+                    let _ = stream.write_all(format!("{encoded}\n").as_bytes());
+                    let _ = stream.flush();
+                }
+                Err(error) => eprintln!("ncm-tui headless JSON: {error}"),
             }
         }
         thread::sleep(Duration::from_millis(25));
@@ -147,59 +162,34 @@ fn bind(path: &Path) -> Result<UnixListener, String> {
     Ok(listener)
 }
 
-fn handle(mut stream: UnixStream, app: &mut App) -> Result<(), String> {
+fn read_command(stream: UnixStream, tx: mpsc::Sender<(UnixStream, String)>) -> Result<(), String> {
     stream
-        .set_nonblocking(true)
+        .set_read_timeout(Some(CLIENT_TIMEOUT))
         .map_err(|error| format!("headless socket: {error}"))?;
-    let deadline = Instant::now() + CLIENT_TIMEOUT;
-    let mut buffer = [0u8; 1024];
-    let mut raw = Vec::new();
-    let mut complete = false;
-    while raw.len() < MAX_COMMAND && Instant::now() < deadline {
-        match stream.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(count) => {
-                raw.extend_from_slice(&buffer[..count]);
-                if raw.contains(&b'\n') {
-                    complete = true;
-                    break;
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(2));
-            }
-            Err(error) => return Err(format!("headless socket: {error}")),
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    match reader.read_line(&mut line) {
+        Ok(0) | Err(_) => {
+            let mut stream = reader.into_inner();
+            let encoded = serde_json::to_string(&error("command timed out or was incomplete"))
+                .unwrap_or_default();
+            let _ = stream.write_all(format!("{encoded}\n").as_bytes());
+            let _ = stream.flush();
+            return Ok(());
         }
+        Ok(_) => {}
     }
-    stream
-        .set_nonblocking(false)
-        .map_err(|error| format!("headless socket: {error}"))?;
-    if !complete {
-        let response = error("command timed out or was incomplete");
-        let encoded =
-            serde_json::to_string(&response).map_err(|error| format!("headless JSON: {error}"))?;
-        stream
-            .write_all(format!("{encoded}\n").as_bytes())
-            .map_err(|error| format!("headless socket: {error}"))?;
-        return stream
-            .flush()
-            .map_err(|error| format!("headless socket: {error}"));
+    let command = line.trim_end_matches(['\r', '\n']).to_owned();
+    if command.len() >= MAX_COMMAND {
+        let mut stream = reader.into_inner();
+        let encoded = serde_json::to_string(&error("command is too long")).unwrap_or_default();
+        let _ = stream.write_all(format!("{encoded}\n").as_bytes());
+        let _ = stream.flush();
+        return Ok(());
     }
-    let line = String::from_utf8_lossy(&raw);
-    let trimmed = line.trim_end_matches(['\r', '\n']);
-    let response = if trimmed.len() >= MAX_COMMAND {
-        error("command is too long")
-    } else {
-        dispatch(app, trimmed)
-    };
-    let encoded =
-        serde_json::to_string(&response).map_err(|error| format!("headless JSON: {error}"))?;
-    stream
-        .write_all(format!("{encoded}\n").as_bytes())
-        .map_err(|error| format!("headless socket: {error}"))?;
-    stream
-        .flush()
-        .map_err(|error| format!("headless socket: {error}"))
+    let stream = reader.into_inner();
+    tx.send((stream, command))
+        .map_err(|_| "headless: main loop is gone".to_owned())
 }
 
 fn dispatch(app: &mut App, line: &str) -> Value {
