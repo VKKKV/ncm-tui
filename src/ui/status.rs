@@ -4,7 +4,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::View;
-use super::theme::{BOLD, MUTED, RED, TEXT, clean, time, time_fixed};
+use super::theme::{BOLD, MUTED, RED, TEXT, clean, time};
 use crate::model::BackendStatus;
 
 fn backend(status: &BackendStatus) -> (&str, Style) {
@@ -69,50 +69,101 @@ pub(super) fn bottom(frame: &mut Frame, area: Rect, view: &View<'_>) {
     } else {
         "stopped"
     };
-    let index = view
-        .playback
-        .queue_index
-        .map_or("––".into(), |i| format!("{:>3}", i.saturating_add(1)));
-    let length = view
-        .playback
-        .queue_len
-        .map_or("––".into(), |n| format!("{n:<3}"));
+    let state = format!("{playing:<9}");
+    let raw_pos = match (view.playback.queue_index, view.playback.queue_len) {
+        (Some(i), Some(n)) => format!("{}/{n}", i.saturating_add(1)),
+        _ => "––/––".into(),
+    };
+    let pos_width = raw_pos.chars().count().max(7);
+    let position = format!("{raw_pos:>pos_width$}");
     let total = view
         .playback
         .track
         .as_ref()
         .map_or_else(|| "–:––".into(), |t| time(t.duration));
-    let position = format!("{index}/{length}");
+    let elapsed = if view.playback.track.is_some() {
+        time(view.elapsed)
+    } else {
+        "–:––".into()
+    };
+    let side_width = total.chars().count().max(5);
+    let clock_width = side_width * 2 + 1;
+    let raw_clock = format!("{elapsed}/{total}");
+    let clock = if raw_clock.chars().count() >= clock_width {
+        raw_clock
+    } else {
+        format!("{raw_clock:>clock_width$}")
+    };
+    let volume = format!("{:>3}%", view.playback.volume);
+    let focus = if view.rail_focused {
+        "FOCUS rail"
+    } else {
+        "FOCUS main"
+    };
     let raw_mode = clean(view.mode).to_ascii_uppercase();
-    let mode_padding = " ".repeat(8usize.saturating_sub(raw_mode.chars().count()));
     let mode_style = mode_style(&raw_mode);
     let pending = if view.pending { "·" } else { " " };
-    let showcmd = format!("{:<8}", view.showcmd.as_deref().unwrap_or(""));
-    let total_label = format!("{total:<5}");
-    let clock = format!("{}/{total_label}", time_fixed(view.elapsed, 5));
-    let focus = if view.rail_focused { "rail" } else { "main" };
-    let suffix = format!(
-        "  {playing:<9}  {position}  {clock}  {:>3}%  FOCUS {focus:<4}  ? help",
-        view.playback.volume
-    );
-    let middle = format!(
-        "  {playing:<9}  {position}  {:>3}%  FOCUS {focus:<4}  ? help",
-        view.playback.volume
-    );
-    let compact = format!("  {playing:<9}  FOCUS {focus:<4}  ? help");
-    let available = usize::from(area.width.saturating_sub(17));
-    let text = [&suffix, &middle, &compact]
-        .into_iter()
-        .find(|text| Span::raw(*text).width() <= available)
-        .unwrap_or(&compact);
-    let spans = vec![
+    let mut left = vec![
         Span::styled(raw_mode, mode_style),
-        Span::raw(mode_padding),
+        Span::raw(" "),
         Span::styled(pending, MUTED),
-        Span::styled(showcmd, MUTED),
-        Span::styled(text.to_owned(), MUTED),
     ];
-    frame.render_widget(Line::from(spans), area);
+    if let Some(cmd) = view.showcmd.as_deref().map(clean)
+        && !cmd.is_empty()
+    {
+        left.push(Span::raw(" "));
+        left.push(Span::styled(cmd.into_owned(), MUTED));
+    }
+    let left_width: usize = left.iter().map(Span::width).sum();
+    let tiers = [
+        format!("{state}  {position}  {clock}  {volume}  {focus}  ? help"),
+        format!("{state}  {position}  {clock}  {volume}  ? help"),
+        format!("{state}  {position}  {clock}  ? help"),
+        format!("{state}  {position}  {clock}"),
+        format!("{position}  {clock}"),
+    ];
+    let total_width = usize::from(area.width);
+    let reserved_left = left_width.max(17);
+    let picked = tiers[..4]
+        .iter()
+        .find(|text| reserved_left + 2 + Span::raw(text.as_str()).width() <= total_width)
+        .or_else(|| {
+            tiers
+                .iter()
+                .find(|text| left_width + 2 + Span::raw(text.as_str()).width() <= total_width)
+        })
+        .or_else(|| {
+            tiers
+                .iter()
+                .find(|text| left_width + 1 + Span::raw(text.as_str()).width() <= total_width)
+        });
+    if let Some(right) = picked {
+        let right_width = Span::raw(right.as_str()).width();
+        let gap = total_width.saturating_sub(left_width + right_width);
+        left.push(Span::raw(" ".repeat(gap)));
+        left.push(Span::styled(right.clone(), MUTED));
+        frame.render_widget(Line::from(left), area);
+        return;
+    }
+    let minimal = &tiers[4];
+    let minimal_width = Span::raw(minimal.as_str()).width();
+    if minimal_width <= total_width {
+        let gap = total_width - minimal_width;
+        let line = Line::from(vec![
+            Span::raw(" ".repeat(gap)),
+            Span::styled(minimal.clone(), MUTED),
+        ]);
+        frame.render_widget(line, area);
+        return;
+    }
+    let clock_only_width = Span::raw(clock.as_str()).width();
+    if clock_only_width <= total_width {
+        let gap = total_width - clock_only_width;
+        let line = Line::from(vec![Span::raw(" ".repeat(gap)), Span::styled(clock, MUTED)]);
+        frame.render_widget(line, area);
+        return;
+    }
+    frame.render_widget(Line::from(left), area);
 }
 
 fn editor(frame: &mut Frame, area: Rect, mode: &str, buffer: &str, cursor: usize) {
