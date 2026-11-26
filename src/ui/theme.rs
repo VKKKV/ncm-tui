@@ -12,6 +12,38 @@ pub(super) const RED: Style = Style::new().fg(Color::Rgb(255, 62, 62));
 pub(super) const FOCUS_BG: Color = Color::Rgb(42, 42, 42);
 pub(super) const BOLD: Style = TEXT.add_modifier(Modifier::BOLD);
 
+pub(super) fn fit(raw: &str, max_width: usize) -> Cow<'_, str> {
+    match clean(raw) {
+        Cow::Borrowed(text) => truncate(text, max_width),
+        Cow::Owned(text) => Cow::Owned(truncate(&text, max_width).into_owned()),
+    }
+}
+
+fn truncate(text: &str, max_width: usize) -> Cow<'_, str> {
+    if max_width == 0 {
+        return Cow::Borrowed("");
+    }
+    if Span::raw(text).width() <= max_width {
+        return Cow::Borrowed(text);
+    }
+    let budget = max_width.saturating_sub(Span::raw("…").width());
+    let mut out = String::new();
+    let mut used = 0;
+    for grapheme in Line::raw(text).styled_graphemes(Style::default()) {
+        let width = Span::raw(grapheme.symbol).width();
+        if used + width > budget {
+            break;
+        }
+        out.push_str(grapheme.symbol);
+        used += width;
+    }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out.push('…');
+    Cow::Owned(out)
+}
+
 pub(super) fn clean(text: &str) -> Cow<'_, str> {
     if text.chars().any(char::is_control) {
         Cow::Owned(

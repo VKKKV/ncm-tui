@@ -3,7 +3,7 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
-use super::theme::{BOLD, MUTED, RED, RULE, TEXT, clean, rule, time_fixed, wrap_text};
+use super::theme::{BOLD, MUTED, RED, RULE, TEXT, clean, fit, rule, time_fixed, wrap_text};
 use super::{View, cover, lists, row, take_rows};
 use crate::model::BackendStatus;
 
@@ -14,32 +14,39 @@ pub(super) fn header(
     cover_height: u16,
     list: bool,
 ) {
-    frame.render_widget(Line::styled("NOW PLAYING", MUTED), row(area, 0));
+    let width = usize::from(area.width);
+    frame.render_widget(Line::styled(fit("NOW PLAYING", width), MUTED), row(area, 0));
     let track = view.playback.track.as_ref();
     let title = track.map_or("Nothing playing", |t| t.title.as_str());
     if track.is_some() {
         let mut spans = Vec::new();
+        let mut avail = width;
         if let Some(liked) = view.playback.liked {
-            spans.push(Span::styled(
-                if liked { "♥" } else { "♡" },
-                if liked { RED } else { MUTED },
-            ));
+            let heart = if liked { "♥" } else { "♡" };
+            avail = avail.saturating_sub(Span::raw(heart).width() + 1);
+            spans.push(Span::styled(heart, if liked { RED } else { MUTED }));
             spans.push(Span::raw(" "));
         }
-        spans.push(Span::styled(clean(title), BOLD));
+        spans.push(Span::styled(fit(title, avail).into_owned(), BOLD));
         frame.render_widget(Line::from(spans), row(area, 1));
     } else {
-        frame.render_widget(Line::styled(clean(title), BOLD), row(area, 1));
+        frame.render_widget(
+            Line::styled(fit(title, width).into_owned(), BOLD),
+            row(area, 1),
+        );
     }
     if let Some(track) = track {
-        let mut detail = vec![Span::styled(clean(&track.artist), MUTED)];
+        let mut detail = String::from(clean(&track.artist).as_ref());
         if !track.album.is_empty() {
             if !track.artist.is_empty() {
-                detail.push(Span::styled(" · ", MUTED));
+                detail.push_str(" · ");
             }
-            detail.push(Span::styled(clean(&track.album), MUTED));
+            detail.push_str(clean(&track.album).as_ref());
         }
-        frame.render_widget(Line::from(detail), row(area, 2));
+        frame.render_widget(
+            Line::styled(fit(&detail, width).into_owned(), MUTED),
+            row(area, 2),
+        );
     }
     let (_, remaining) = take_rows(area, 3);
     let (picture, remaining) = take_rows(remaining, cover_height);

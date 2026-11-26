@@ -1,12 +1,10 @@
-use std::borrow::Cow;
-
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 
-use super::theme::{BOLD, FOCUS_BG, MUTED, RED, TEXT, clean, time};
+use super::theme::{BOLD, FOCUS_BG, MUTED, RED, TEXT, clean, fit, time};
 use super::{View, row, take_cols, take_rows};
 use crate::keymap::KeymapHelp;
 use crate::model::{BackendStatus, SETUP_COMMANDS};
@@ -151,38 +149,6 @@ pub(super) fn rows(frame: &mut Frame, area: Rect, view: &View<'_>, empty: &str) 
             );
         }
     }
-}
-
-fn fit(raw: &str, max_width: usize) -> Cow<'_, str> {
-    match clean(raw) {
-        Cow::Borrowed(text) => truncate(text, max_width),
-        Cow::Owned(text) => Cow::Owned(truncate(&text, max_width).into_owned()),
-    }
-}
-
-fn truncate(text: &str, max_width: usize) -> Cow<'_, str> {
-    if max_width == 0 {
-        return Cow::Borrowed("");
-    }
-    if Span::raw(text).width() <= max_width {
-        return Cow::Borrowed(text);
-    }
-    let budget = max_width.saturating_sub(Span::raw("…").width());
-    let mut out = String::new();
-    let mut used = 0;
-    for grapheme in Line::raw(text).styled_graphemes(Style::default()) {
-        let width = Span::raw(grapheme.symbol).width();
-        if used + width > budget {
-            break;
-        }
-        out.push_str(grapheme.symbol);
-        used += width;
-    }
-    while out.ends_with(' ') {
-        out.pop();
-    }
-    out.push('…');
-    Cow::Owned(out)
 }
 
 pub(super) fn setup(frame: &mut Frame, area: Rect, view: &View<'_>) {
