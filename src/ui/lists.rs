@@ -107,35 +107,25 @@ fn focused_detail(frame: &mut Frame, area: Rect, track: &FocusedTrack<'_>) {
     let left_raw = left_parts.join(" · ");
     let right_raw = format!("{dur} · {status}");
     let right_width = Span::raw(&right_raw).width();
-    let heart_width = if track.liked.is_some() { 2 } else { 0 };
-    if width < right_width + heart_width + 6 {
-        let mut full = String::new();
-        if let Some(liked) = track.liked {
-            full.push(if liked { '♥' } else { '♡' });
-            full.push(' ');
-        }
-        if !left_raw.is_empty() {
-            full.push_str(&left_raw);
-            full.push_str(" · ");
-        }
-        full.push_str(&right_raw);
+    if width < right_width + 6 {
+        let full = if left_raw.is_empty() {
+            right_raw
+        } else {
+            format!("{left_raw} · {right_raw}")
+        };
         frame.render_widget(Line::styled(fit(&full, width).into_owned(), MUTED), area);
         return;
     }
-    let mut spans = Vec::new();
-    if let Some(liked) = track.liked {
-        let (heart, style) = if liked { ("♥", RED) } else { ("♡", MUTED) };
-        spans.push(Span::styled(heart, style));
-        spans.push(Span::raw(" "));
-    }
-    let left_budget = width.saturating_sub(right_width + heart_width + 2);
+    let left_budget = width.saturating_sub(right_width + 2);
     let left_text = fit(&left_raw, left_budget).into_owned();
     let left_used = Span::raw(&left_text).width();
-    let gap = width.saturating_sub(heart_width + left_used + right_width);
-    spans.push(Span::styled(left_text, TEXT));
-    spans.push(Span::raw(" ".repeat(gap)));
-    spans.push(Span::styled(format!("{dur} · "), MUTED));
-    spans.push(Span::styled(status, status_style));
+    let gap = width.saturating_sub(left_used + right_width);
+    let spans = vec![
+        Span::styled(left_text, TEXT),
+        Span::raw(" ".repeat(gap)),
+        Span::styled(format!("{dur} · "), MUTED),
+        Span::styled(status, status_style),
+    ];
     frame.render_widget(Line::from(spans), area);
 }
 

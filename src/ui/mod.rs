@@ -60,7 +60,6 @@ pub struct FocusedTrack<'a> {
     pub album: &'a str,
     pub duration: f64,
     pub playable: bool,
-    pub liked: Option<bool>,
 }
 
 pub struct TrackOverlay<'a> {

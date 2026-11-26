@@ -450,7 +450,6 @@ impl App {
             album: &track.album,
             duration: track.duration,
             playable: track.playable,
-            liked: self.track_liked_state(track),
         })
     }
 
