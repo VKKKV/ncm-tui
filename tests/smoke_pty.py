@@ -80,7 +80,7 @@ def smoke(binary, output):
             keys("Space")
             expect("Space pauses", lambda s: "paused" in s.lower())
             keys("?")
-            expect("? opens Help", lambda s: "npm install -g @music163/ncm-cli" in s and "gt / gT" in s)
+            expect("? opens Help", lambda s: "ncm-tui --login" in s and "gt / gT" in s)
             tmux("resize-window", "-t", "smoke:0", "-x", "80", "-y", "24")
             expect("resize to 80×24 redraws Help", lambda s: len(s.splitlines()) == 24 and "NORMAL" in s)
             keys("q")

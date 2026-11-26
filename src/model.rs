@@ -1,4 +1,4 @@
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct Track {
     pub id: String,
     pub original_id: String,
@@ -14,7 +14,6 @@ pub struct Track {
 #[derive(Debug, Clone, Default)]
 pub struct Playlist {
     pub id: String,
-    pub original_id: String,
     pub title: String,
     pub cover: Option<String>,
 }
@@ -53,8 +52,4 @@ pub enum BackendStatus {
     Error(String),
 }
 
-pub const SETUP_COMMANDS: [&str; 3] = [
-    "npm install -g @music163/ncm-cli",
-    "ncm-cli configure",
-    "ncm-cli login --background",
-];
+pub const SETUP_COMMANDS: [&str; 3] = ["ncm-tui --login", "mpv --version", "ncm-tui --demo"];

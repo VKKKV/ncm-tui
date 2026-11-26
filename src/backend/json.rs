@@ -1,7 +1,7 @@
 use serde_json::Value;
 
 use super::Error;
-use crate::model::{Album, Lyric, Playback, Playlist, Track};
+use crate::model::{Album, Lyric, Playlist, Track};
 
 fn object_field<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
     keys.iter()
@@ -56,13 +56,6 @@ pub(super) fn boolean(value: &Value) -> Option<bool> {
             _ => None,
         },
     })
-}
-
-fn count(value: &Value) -> Option<usize> {
-    value
-        .as_u64()
-        .and_then(|n| usize::try_from(n).ok())
-        .or_else(|| value.as_str()?.parse().ok())
 }
 
 fn artist(value: &Value) -> Option<String> {
@@ -143,7 +136,7 @@ fn track(value: &Value) -> Option<Track> {
 }
 
 fn playlist(value: &Value) -> Option<Playlist> {
-    let (id, original_id) = ids(value, &["playlistId"]);
+    let (id, _) = ids(value, &["playlistId"]);
     if id.is_empty() {
         return None;
     }
@@ -151,7 +144,6 @@ fn playlist(value: &Value) -> Option<Playlist> {
         title: text(value, &["title", "playlistName", "name"])
             .unwrap_or_else(|| "Favorites".to_owned()),
         id,
-        original_id,
         cover: text(value, COVER_KEYS),
     })
 }
@@ -204,10 +196,6 @@ pub(super) fn tracks(value: &Value) -> Result<Vec<Track>, Error> {
     track_rows(items)
 }
 
-pub(super) fn mixed_tracks(value: &Value) -> Result<Vec<Track>, Error> {
-    track_rows(find_items(value, &["songs", "tracks"], false))
-}
-
 fn track_rows(items: Option<&[Value]>) -> Result<Vec<Track>, Error> {
     let rows = items.ok_or_else(|| Error::InvalidResponse("missing track list".to_owned()))?;
     let result: Vec<_> = rows.iter().filter_map(track).collect();
@@ -256,77 +244,6 @@ pub(super) fn albums(value: &Value) -> Result<Vec<Album>, Error> {
         return Err(Error::InvalidResponse("missing album IDs".to_owned()));
     }
     Ok(result)
-}
-
-pub(super) fn playback(value: &Value) -> Result<Playback, Error> {
-    let state = field(value, &["state", "playback"]).unwrap_or(value);
-    let status = text(state, &["status", "playbackStatus"]).map(|s| s.to_ascii_lowercase());
-    let position = object_field(
-        state,
-        &[
-            "position",
-            "positionSec",
-            "timePos",
-            "currentTime",
-            "elapsed",
-        ],
-    )
-    .and_then(num)
-    .or_else(|| {
-        object_field(state, &["positionMs"])
-            .and_then(num)
-            .map(|n| n / 1000.0)
-    });
-    let playing = object_field(state, &["playing", "isPlaying"]).and_then(boolean);
-    let queue = object_field(state, &["queue"]);
-    let queue_len = object_field(
-        state,
-        &["queueLength", "queueLen", "queueSize", "queue_len"],
-    )
-    .and_then(count)
-    .or_else(|| {
-        queue.and_then(|q| {
-            object_field(q, &["total", "length", "count"])
-                .and_then(count)
-                .or_else(|| find_items(q, &["items", "songs", "tracks"], true).map(<[Value]>::len))
-        })
-    });
-    let queue_index = object_field(state, &["currentIndex", "queueIndex", "queue_index"])
-        .and_then(count)
-        .or_else(|| {
-            object_field(state, &["queuePosition"])
-                .and_then(count)
-                .and_then(|n| n.checked_sub(1))
-        })
-        .or_else(|| queue.and_then(|q| object_field(q, &["currentIndex", "index"]).and_then(count)))
-        .filter(|&i| queue_len.is_none_or(|n| i < n));
-    let track = if status.as_deref() == Some("stopped") {
-        None
-    } else {
-        object_field(state, &["currentTrack", "currentSong", "track", "song"])
-            .and_then(track)
-            .or_else(|| track(state))
-    };
-    let volume = object_field(state, &["volume"]).and_then(num);
-    if status.is_none()
-        && playing.is_none()
-        && position.is_none()
-        && volume.is_none()
-        && queue_len.is_none()
-        && track.is_none()
-    {
-        return Err(Error::InvalidResponse("missing playback state".to_owned()));
-    }
-    Ok(Playback {
-        track,
-        playing: status.as_deref() == Some("playing")
-            || (playing == Some(true)
-                && object_field(state, &["paused", "isPaused"]).and_then(boolean) != Some(true)),
-        position: position.unwrap_or_default().max(0.0),
-        volume: volume.unwrap_or(100.0).round().clamp(0.0, 100.0) as u8,
-        queue_index,
-        queue_len,
-    })
 }
 
 fn lrc(raw: &str) -> Vec<Lyric> {

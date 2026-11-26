@@ -11,46 +11,38 @@ cargo run -- --demo
 ```
 
 The demo uses in-process fixtures and procedural covers. It simulates playback,
-search, queue changes, recommendations, and favorites without playing audio,
-launching `ncm-cli`, or accessing the network.
+search, queue changes, recommendations, and favorites without playing audio or
+accessing the network.
 
 ## Set up real playback
 
-Use Rust with Cargo, a truecolor terminal, Node.js 18+, an API application from
-NetEase Cloud Music Open Platform, and `mpv` for Linux playback. Install and
-configure the official CLI, then complete the QR login in your terminal.
+Requirements: Rust with Cargo, a truecolor terminal, `mpv`, and network access
+to NetEase Cloud Music. Node.js is not required.
 
 ```sh
-npm install -g @music163/ncm-cli
-ncm-cli configure
-ncm-cli login --background
-ncm-cli --output json login --check
-cargo run --release
+cargo build --release
+./target/release/ncm-tui --login
+./target/release/ncm-tui
 ```
 
-`configure` is the interactive wizard; it is not a separate requirement from
-having an API key. For non-interactive setup, use the equivalent commands:
+`--login` prints a QR code. Scan it with the NetEase Cloud Music app; the session
+cookie is written to `$XDG_STATE_HOME/ncm-tui/cookie` (default
+`~/.local/state/ncm-tui/cookie`) with mode 0600. The TUI does not ask for an API
+key or run an interactive credential wizard.
 
-```sh
-ncm-cli config set appId <AppID>
-ncm-cli config set privateKey <PrivateKey>
-ncm-cli config set player mpv
-ncm-cli login --background
-```
+Without a saved login the TUI still starts in anonymous mode: search, daily
+recommendations, lyrics, album/playlist reads, and playback URLs work. Liked
+songs, saved playlists, saved albums, and account-specific daily recommendations
+require the QR login. `NCM_COOKIE` can supply an existing cookie string when a
+state file is not wanted.
 
-The AppID and PrivateKey still come from the NetEase Cloud Music Open Platform;
-there is no documented way to use the official CLI without them. If a user already
-configured `ncm-cli`, skip `configure` and just verify `login --check`.
+The backend is [`ncm-api-rs`](https://github.com/SPlayer-Dev/ncm-api-rs), an
+unofficial Rust implementation of the NetEase web API. It owns metadata and
+authentication; `mpv` owns decoding and audio output. It does not require
+the official Open Platform API key.
 
-For Linux, select `mpv` when configuring `ncm-cli`. The TUI checks login status
-and displays setup commands. Perform configuration and login in a separate shell,
-then press `r` to retry the checks.
-
-`--ncm-cli /path/to/ncm-cli` overrides `NCM_CLI_BIN`, which overrides the
-`ncm-cli` executable on `PATH`. If a command explicitly rejects `--userInput`,
-the adapter retries once without it and remembers the rejection for the rest of
-that run. `--no-user-input` disables the flag up front. `cargo build --release`
-creates `target/release/ncm-tui`.
+Unofficial APIs can change without notice. Use them for personal, lawful access
+only, and do not enable unblock/circumvention features.
 
 ## Default keys
 
@@ -90,8 +82,8 @@ buffer state.
 `A` opens the current song's album as a song list in Lists. The album view uses
 the album cover in the right panel; `f` favorites the open album and `Esc`
 returns to the saved-list view. `:album` does the same as `A`. If playback state
-omits the album ID, the app looks it up through `search album` using the album
-name and artist before requesting `album tracks`.
+omits the album ID, the backend resolves it with a cloudsearch album lookup
+before requesting album tracks.
 
 Commands include `:q`, `:tab <1–5>`, `:play`, `:pause`, `:next`, `:prev`,
 `:vol <0–100>`, `:seek <seconds>`, `:search <query>`, `:playlist <query>`,
@@ -111,21 +103,16 @@ Playback rules for lists are fixed:
 
 | Source                                           | Mode                                    |
 | ------------------------------------------------ | --------------------------------------- |
-| Daily recommendations                            | sequential, then liked playlist shuffle |
-| Liked playlist (`user favorite`)                 | shuffle                                 |
-| Saved playlists (`playlist collected`)           | sequential                              |
-| Saved albums (`album collected`, with fallbacks) | sequential                              |
+| Daily recommendations       | sequential, then liked playlist shuffle |
+| Liked Songs                 | shuffle                                 |
+| Saved playlists             | sequential                              |
+| Saved albums                | sequential                              |
 
-Saved albums fall back to `user albums` and `album list` when
-`album collected` is unavailable. Sequential sources call `mode list` when the
-installed command tree provides it; queue order and `play --playlist` still
-provide sequential behavior when it does not.
-
-The liked playlist is shuffled in the TUI rather than delegated to a
-`ncm-cli` mode command. The app fetches the playlist tracks, clears the queue,
-plays one random track, and picks another random track when the current one
-ends. This keeps shuffle independent of optional CLI commands. Pressing a
-different track or starting another source cancels the local shuffle session.
+Sequential sources use the backend queue order. The liked playlist is shuffled
+locally in the TUI: the app fetches the liked tracks, clears the queue, plays
+one random track, and picks another random track when the current one ends.
+Pressing a different track or starting another source cancels the local shuffle
+session.
 
 The daily-to-liked handoff watches the final daily track. It does not trigger
 when an earlier daily track ends. A manual track change during the daily queue
@@ -175,32 +162,34 @@ bindings in Help with `j` and `k`. `vim runtime` or `nvim runtime` appears as
 the source when the corresponding headless query succeeded. Restart the TUI to
 reload the files or runtime maps.
 
-## Backend compatibility and timing
+## Backend and playback
 
-The real adapter uses the official CLI's JSON output. Its command tree can vary
-with the release and installation. If the CLI rejects an optional Lists command,
-Lists reports the missing capability and supported actions remain available.
-`ncm-cli commands` shows the actual command tree. See [NetEase/skills #15][issue].
-Album favoriting tries `album subscribe`, `album collect`, `album like`, and
-`album favorite` in order; if the installed command tree has none of them, the
-TUI reports the missing capability instead of pretending the album was saved.
+`ncm-api-rs` supplies search, daily recommendations, liked songs, playlists,
+albums, lyrics, and stream URLs. It is pinned to `0.1.0`; the legacy
+`song_url` endpoint is used because `song_url_v1` currently fails with
+`Invalid parameter` in this setup. Playback is owned by the TUI through
+`mpv`'s JSON IPC socket. The selected track's URL is resolved on demand, so
+starting a queue does not resolve every track in advance.
 
-Some CLI versions expose only titles or display labels in `state` and `queue`.
-After playing a Search result, the TUI retains that track's metadata for the
-matching playback state. A queue row without a song ID stays visible and dimmed.
-Use `[` / `]` to navigate playback or Search to play a specific result. Lyrics
-require a track ID. The TUI keeps the layout visible when an ID is missing.
+Without a login, account-bound lists are empty. After `--login`, the app reads
+the account ID from the session and exposes the liked playlist as `Liked Songs`
+in Lists. The local shuffle and daily-to-liked handoff remain in the TUI; they
+are not delegated to an external mode command.
 
-The UI runs independently of CLI calls and image requests. Idle state polling
+The UI runs independently of API calls and image requests. Idle state polling
 runs every 1.75 s, with an immediate state request after playback actions. The
 UI draws interpolated progress about every 250 ms. It requests lyrics on track
-changes and fetches covers on URL changes, reusing URLs from song results when
-state omits them. While a cover loads, or if a URL is missing or fails, the cover
-panel draws deterministic procedural art with truecolor half-blocks.
+changes and fetches covers on URL changes. While a cover loads, or if a URL is
+missing or fails, the cover panel draws deterministic procedural art with
+truecolor half-blocks.
 
-The CLI, account authorization, playback, and real cover/audio availability need
-an end-to-end check on a configured host. Local adapter tests use the fixtures and
-an executable CLI double. The demo smoke test uses a real terminal PTY.
+The backend probes the saved session on startup. A missing or invalid session
+falls back to an anonymous device token. `mpv` is launched lazily on the first
+playback request; if it is missing, the status line reports the setup error.
+
+The API and media availability still need an end-to-end check with a real
+account. Local adapter tests use fakes and fixtures; the demo smoke test uses a
+real terminal PTY.
 
 ```sh
 cargo fmt --check
@@ -216,4 +205,3 @@ for the screen layout and command surface.
 
 [design]: docs/DESIGN.md
 [vim]: docs/VIM-KEYMAP.md
-[issue]: https://github.com/NetEase/skills/issues/15

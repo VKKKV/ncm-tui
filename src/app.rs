@@ -229,7 +229,7 @@ impl App {
         let (send, requests) = mpsc::channel::<Work>();
         let (answers, recv) = mpsc::channel();
         thread::Builder::new()
-            .name("ncm-cli".into())
+            .name("ncm-api".into())
             .spawn(move || {
                 while let Ok(work) = requests.recv() {
                     let result = backend.call(&work.request);

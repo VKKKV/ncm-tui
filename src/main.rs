@@ -17,7 +17,7 @@ use std::{
 };
 
 use app::App;
-use backend::{Backend, demo::Demo, ncm_cli::NcmCli};
+use backend::{Backend, demo::Demo, ncm_api::NcmApi};
 use crossterm::{
     event::{self, DisableBracketedPaste, EnableBracketedPaste, Event},
     execute,
@@ -25,32 +25,23 @@ use crossterm::{
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
 
-const USAGE: &str = "Usage: ncm-tui [--demo] [--ncm-cli <path>] [--no-user-input]\n\
-    CLI lookup: --ncm-cli, then NCM_CLI_BIN, then ncm-cli on PATH.";
+const USAGE: &str = "Usage: ncm-tui [--demo] [--login]\n\
+    --login  scan a NetEase QR code and save the session cookie.\n\
+    --demo   run with bundled offline data.";
 
 #[derive(Default)]
 struct Args {
     demo: bool,
-    binary: Option<OsString>,
-    no_user_input: bool,
+    login: bool,
 }
 
 impl Args {
-    fn read(mut args: impl Iterator<Item = OsString>) -> Result<Option<Self>, String> {
+    fn read(args: impl Iterator<Item = OsString>) -> Result<Option<Self>, String> {
         let mut options = Self::default();
-        while let Some(arg) = args.next() {
+        for arg in args {
             match arg.to_str() {
                 Some("--demo") => options.demo = true,
-                Some("--ncm-cli") => {
-                    options.binary = Some(
-                        args.next()
-                            .filter(|path| {
-                                !path.is_empty() && !path.as_encoded_bytes().starts_with(b"--")
-                            })
-                            .ok_or("--ncm-cli needs a path")?,
-                    );
-                }
-                Some("--no-user-input") => options.no_user_input = true,
+                Some("--login") => options.login = true,
                 Some("--help" | "-h") => return Ok(None),
                 _ => return Err(format!("Unknown argument: {}", arg.to_string_lossy())),
             }
@@ -135,14 +126,25 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     };
+    if options.login {
+        return match backend::ncm_api::login() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("ncm-tui login: {error}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     let backend: Box<dyn Backend> = if options.demo {
         Box::new(Demo::default())
     } else {
-        let binary = options
-            .binary
-            .or_else(|| env::var_os("NCM_CLI_BIN").filter(|path| !path.is_empty()))
-            .unwrap_or_else(|| "ncm-cli".into());
-        Box::new(NcmCli::new(binary, !options.no_user_input))
+        match NcmApi::new() {
+            Ok(api) => Box::new(api),
+            Err(error) => {
+                eprintln!("ncm-tui: {error}");
+                return std::process::ExitCode::FAILURE;
+            }
+        }
     };
     let read_path = |name| {
         env::var_os(name)

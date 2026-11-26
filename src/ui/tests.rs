@@ -210,11 +210,11 @@ fn help_and_setup_show_commands_and_confirm_prompts() {
     ] {
         assert!(help.contains(entry), "missing {entry}");
     }
-    let status = BackendStatus::Setup("ncm-cli is missing".into());
+    let status = BackendStatus::Setup("ncm-api is missing".into());
     view.status = &status;
     let help_while_unconfigured = text(&view);
     assert!(help_while_unconfigured.contains("KEYMAP"));
-    assert!(help_while_unconfigured.contains("ncm-cli is missing"));
+    assert!(help_while_unconfigured.contains("ncm-api is missing"));
     view.tab = 0;
     view.confirm_clear = true;
     let setup = text(&view);
@@ -222,7 +222,7 @@ fn help_and_setup_show_commands_and_confirm_prompts() {
         assert!(help.contains(command), "help missing {command}\n{help}");
         assert!(setup.contains(command), "setup missing {command}");
     }
-    assert!(setup.contains("ncm-cli is missing"));
+    assert!(setup.contains("ncm-api is missing"));
     assert!(setup.contains("Clear queue?"));
 }
 
@@ -350,5 +350,5 @@ fn transient_backend_error_keeps_the_active_tab_visible() {
 
     view.show_setup = true;
     let screen = snapshot(120, 36, &view);
-    assert!(line(&screen, 2, 23, 62).starts_with("NCM-CLI SETUP"));
+    assert!(line(&screen, 2, 23, 62).starts_with("NCM-API SETUP"));
 }

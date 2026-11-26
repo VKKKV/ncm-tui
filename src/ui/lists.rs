@@ -109,7 +109,7 @@ pub(super) fn rows(frame: &mut Frame, area: Rect, view: &View<'_>, empty: &str) 
 
 pub(super) fn setup(frame: &mut Frame, area: Rect, view: &View<'_>) {
     let (heading, rest) = take_rows(area, 1);
-    frame.render_widget(Line::styled("NCM-CLI SETUP", BOLD), heading);
+    frame.render_widget(Line::styled("NCM-API SETUP", BOLD), heading);
     let (commands, notes) = take_rows(rest, SETUP_COMMANDS.len() as u16);
     render_commands(frame, commands);
     let reason = match view.status {
@@ -125,7 +125,7 @@ pub(super) fn setup(frame: &mut Frame, area: Rect, view: &View<'_>) {
         MUTED,
     ));
     lines.push(Line::styled(
-        "Linux playback uses mpv. Use --demo to try the TUI offline.",
+        "Login uses a QR code. mpv is required for playback. Use --demo offline.",
         MUTED,
     ));
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), notes);

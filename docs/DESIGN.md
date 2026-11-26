@@ -1,69 +1,68 @@
 # ncm-tui — design brief
 
-A terminal NetEase Cloud Music client with a Vim-shaped interaction model, backed by the
-official `ncm-cli` (`@music163/ncm-cli`). The visual language follows the k174.dev blog:
+A terminal NetEase Cloud Music client with a Vim-shaped interaction model, backed by
+`ncm-api-rs` for metadata/auth and `mpv` for playback. The visual language follows the k174.dev blog:
 near-black field, one red accent, mono type, thin rules, right-aligned rail rows with a
 short stub, no card chrome, no rounded boxes.
 
 ## Non-goals
 
-- Do not implement playback, audio decoding, or API signing. `ncm-cli` owns all of that.
-- Do not copy or wrap `ncm-cli tui`; that TUI has its own fixed arrow-key map.
+- Do not implement audio decoding or output; `mpv` owns playback through its JSON IPC socket.
 - No web UI, no Electron, no MPRIS in the MVP.
 - No writes to the user's home directory during development or tests.
+- Do not require the official Open Platform API key.
 
 ## Required backend
 
-`ncm-cli` is an external process, not a library.
+The backend is `ncm-api-rs`, an unofficial Rust implementation of the NetEase
+web API, plus a local `mpv` process.
 
-- Binary lookup: `--ncm-cli <path>` > `NCM_CLI_BIN` > `ncm-cli` on `PATH`.
-- Always request machine output: `ncm-cli --output json <command>`.
-- Commands used by the MVP:
-  - `state`
-  - `search song --keyword <q> --limit <n>`
-  - `search playlist --keyword <q>` (Lists tab)
-  - `play --song --encrypted-id <id> --original-id <id>`
-  - `play --playlist --encrypted-id <id> --original-id <id>`
-  - `pause`, `resume`, `next`, `prev`, `seek <seconds>`, `volume <0-100>`
-  - `queue`, `queue add --encrypted-id <id> --original-id <id>`, `queue clear`
-  - `song lyric --songId <encrypted-id>`
-  - `recommend daily`
-  - `user favorite`
-  - `playlist collected`, `playlist tracks --playlistId <id>`
-  - `album collected` (fallbacks: `user albums`, `album list`), `album tracks --albumId <id>`
-  - `search album --keyword <q>` when playback state has no album ID
-  - `album subscribe|collect|like|favorite --albumId <id>` for favoriting an album
-  - `mode list` (optional dynamic command; queue order is the fallback)
-  - `playlist tracks` feeds the local liked-shuffle session; `album tracks` feeds the sequential album queue
-  - `login --check`
-- Non-playback commands may require `--userInput "<short intent>"`; make this a
-  compatibility switch, default on for search/recommend/user/playlist queries. On explicit
-  rejection of `--userInput`, retry once without it and remember the rejection.
-- Accept direct JSON and wrappers such as `{ "ok": true, "data": ... }` or
-  `{ "data": { "loggedIn": true } }` for login checks.
-- Parse tolerantly: recursive key lookup for `name`/`title`/`songName`,
-  `artists`, `albumName`, `coverImgUrl`/`picUrl`, `duration`,
-  `encryptedId`/`id`, `originalId`, `visible`, `plLevel`, `freeTrailFlag`.
-- If `ncm-cli` is absent, unconfigured, or not logged in, the TUI must show a readable
-  setup panel, not a panic or a blank screen. `:setup` and `:login` print the exact
-  shell commands; the TUI never runs an interactive login itself.
+- Load the session from `NCM_COOKIE` or `$XDG_STATE_HOME/ncm-tui/cookie`
+  (default `~/.local/state/ncm-tui/cookie`), mode 0600.
+- `ncm-tui --login` prints a QR code and polls the login status. On success it
+  writes the session cookie; the TUI itself does not run an interactive login.
+- Without a session, register an anonymous device token. Search, daily
+  recommendations, lyrics, reads, and stream URLs remain available; account
+  lists are empty until login.
+- API mapping:
+  - `cloudsearch` for songs, playlists, and albums
+  - `recommend_songs` for daily
+  - `likelist` plus `song_detail` for Liked Songs
+  - `user_playlist` for saved playlists
+  - `album_sublist` and `album_sub` for saved albums and favoriting
+  - `playlist_track_all` for playlist tracks
+  - `album` for album tracks
+  - `lyric` for lyrics
+  - `song_url` for stream URLs; `song_url_v1` currently fails in this setup
+    and must not be the only path
+- Resolve a missing album ID with a `cloudsearch` album lookup before requesting
+  album tracks or favoriting.
+- Parse responses through the shared tolerant normalizer: recursive key lookup
+  for `name`/`title`/`songName`, `artists`, `albumName`,
+  `coverImgUrl`/`picUrl`, `duration`, `id`, `visible`, `plLevel`, and
+  `freeTrailFlag`.
+- If `mpv` is absent, report a readable setup error and keep the UI alive.
+  `:setup` and `:login` show the setup panel; they do not start a login.
+- Pin `ncm-api-rs`; it is an unofficial dependency and may break when NetEase
+  changes its API.
 
 Setup reference (document in README):
 
 ```sh
-npm install -g @music163/ncm-cli
-ncm-cli configure
-ncm-cli login --background
+cargo build --release
+./target/release/ncm-tui --login
+./target/release/ncm-tui
 ```
 
-Linux local playback uses `mpv`; desktop-client (`orpheus`) playback is not a Linux path.
+`mpv` is the only external playback process. Linux audio uses its normal output;
+tests can use `NCM_TUI_MPV_AO=null` to avoid sound.
 
 ## Screen geometry
 
 Minimum useful size: 100×30. At 120×36 the layout is:
 
 ```text
-keys  j/k row  h/l pane  / search  ? all                         ncm-cli
+keys  j/k row  h/l pane  / search  ? all                         ncm-api
 ──────────────────────────────────────────────────────────────────────────
  1 now            NOW PLAYING                         ALBUM
  2 search         晴天                                ┌──────────┐
@@ -167,8 +166,8 @@ Tabs: `now`, `search`, `queue`, `lists`, `help`.
 - Every backend call has a timeout (state 4 s, others 15 s) and a typed error surface.
 - A failed cover fetch falls back to procedural art; a failed search shows the error in
   the list, not a modal.
-- On startup, probe `ncm-cli --version`, `login --check`, and `state`; populate a
-  `BackendStatus` used by the setup panel and statusline.
+- On startup, probe the saved ncm-api session (or register an anonymous device)
+  and `state`; populate a `BackendStatus` used by the setup panel and statusline.
 
 ## Project shape
 
@@ -178,7 +177,8 @@ src/
   app.rs            app state, tab/view state, actions
   backend/
     mod.rs          trait + types
-    ncm_cli.rs      process adapter, JSON normalization
+    ncm_api.rs      ncm-api-rs adapter, session, queue, playback
+    player.rs       mpv JSON IPC adapter
     demo.rs         fixture backend for --demo
   model.rs          Track, Playlist, Album, Queue, Lyric, BackendStatus
   ui/
@@ -203,8 +203,7 @@ fixtures/           JSON samples for demo/tests
 3. In a PTY at 120×36, pressing `gt` changes tab; `2` opens search; typing a query and
    `Enter` runs the demo search; `Enter` on a result changes the now-playing track;
    `Space` toggles pause; `?` opens help; `q` exits cleanly.
-4. Real mode shells out to `ncm-cli --output json` and does not require any unofficial
-   API. Without a configured `ncm-cli`, it shows the setup panel and still runs.
+4. Real mode uses `ncm-api-rs` and `mpv`; no official API key is required. Without a saved session it falls back to anonymous mode;
+   without `mpv`, it shows the setup panel and keeps the UI alive.
 5. No panic on missing covers, malformed JSON, backend timeout, or terminal resize.
-6. README documents install, `ncm-cli` setup, keys, architecture, and the
-   `--demo`/`--ncm-cli` flags.
+6. README documents install, `--login`, keys, architecture, and the `--demo` flag.

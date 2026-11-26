@@ -1,6 +1,7 @@
 pub mod demo;
 mod json;
-pub mod ncm_cli;
+pub mod ncm_api;
+mod player;
 
 use crate::model::{Album, BackendStatus, Lyric, Playback, Playlist, Track};
 use std::{fmt, io};
@@ -49,7 +50,6 @@ pub enum Reply {
 #[derive(Debug)]
 pub enum Error {
     Setup(String),
-    Unsupported(String),
     Timeout(String),
     Process(io::Error),
     Exit(String),
@@ -61,11 +61,10 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Setup(message) => f.write_str(message),
-            Self::Unsupported(operation) => write!(f, "ncm-cli does not support {operation}"),
-            Self::Timeout(operation) => write!(f, "ncm-cli {operation} timed out"),
-            Self::Process(error) => write!(f, "ncm-cli process: {error}"),
-            Self::Exit(message) => write!(f, "ncm-cli: {message}"),
-            Self::InvalidResponse(message) => write!(f, "Invalid ncm-cli response: {message}"),
+            Self::Timeout(operation) => write!(f, "ncm-api {operation} timed out"),
+            Self::Process(error) => write!(f, "backend process: {error}"),
+            Self::Exit(message) => write!(f, "backend: {message}"),
+            Self::InvalidResponse(message) => write!(f, "Invalid backend response: {message}"),
             Self::InvalidRequest(message) => f.write_str(message),
         }
     }
