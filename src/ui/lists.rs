@@ -19,7 +19,11 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, view: &View<'_>) {
         2 => ("QUEUE", "[x] clear", "Queue is empty"),
         3 => (
             "PLAYLISTS",
-            "[d] daily  [u] favorites  Enter play",
+            if area.width < 48 {
+                "[d] daily  [u] favorites  Enter"
+            } else {
+                "[d] daily  [u] favorites  Enter play"
+            },
             "No playlists or daily recommendations",
         ),
         4 if album_view.is_some() => (
@@ -35,6 +39,11 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, view: &View<'_>) {
         _ => ("", "", "No results"),
     };
     let mut spans = vec![Span::styled(label, BOLD), Span::raw("  ")];
+    let empty = if view.tab == 4 && view.lists_hint.is_some_and(|hint| hint.contains("loading")) {
+        "Loading album…"
+    } else {
+        empty
+    };
     if view.tab == 4 && album_view.is_some() {
         spans.push(Span::styled(clean(album_view.unwrap_or_default()), TEXT));
         spans.push(Span::styled("  ", MUTED));
@@ -47,7 +56,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, view: &View<'_>) {
     }
     frame.render_widget(Line::from(spans), header);
     if let Some(notice) = view.notice {
-        let (banner, rest) = take_rows(items, 1);
+        let (banner, rest) = take_rows(items, 2);
         frame.render_widget(
             Paragraph::new(Line::styled(clean(notice), RED)).wrap(Wrap { trim: true }),
             banner,
@@ -80,7 +89,9 @@ pub(super) fn rows(frame: &mut Frame, area: Rect, view: &View<'_>, empty: &str) 
         0
     };
     for (i, item) in view.rows.iter().skip(start).take(height).enumerate() {
-        let focused = start + i == selected && !view.rail_focused && view.tab != 0;
+        let focused = start + i == selected
+            && !view.rail_focused
+            && (view.tab != 0 || view.playback.track.is_none());
         let row_area = row(area, i as u16);
         let style = if !item.playable {
             MUTED

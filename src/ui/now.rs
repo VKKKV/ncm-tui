@@ -67,7 +67,10 @@ pub(super) fn header(
         return;
     }
     if let Some(message) = view.message {
-        frame.render_widget(Line::styled(clean(message), MUTED), feedback);
+        frame.render_widget(
+            Paragraph::new(Line::styled(clean(message), MUTED)).wrap(Wrap { trim: true }),
+            feedback,
+        );
     }
 }
 
