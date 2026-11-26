@@ -351,7 +351,8 @@ pub(super) fn wrap_rows(lines: Vec<Line<'_>>, width: u16) -> Vec<Line<'_>> {
             .map(|span| span.content.as_ref())
             .collect();
         let head: String = source.chars().take(8).collect();
-        let indent = if head.chars().count() == 8
+        let indent = if width > 8
+            && head.chars().count() == 8
             && head.ends_with(' ')
             && head.starts_with(|c: char| c.is_ascii_uppercase())
         {
@@ -376,6 +377,9 @@ pub(super) fn wrap_rows(lines: Vec<Line<'_>>, width: u16) -> Vec<Line<'_>> {
                 }
                 cells += size;
                 end += 1;
+            }
+            if end == start {
+                end = start + 1;
             }
             if end == graphemes.len() {
                 let mut row = join_graphemes(&graphemes[start..end], line.style);
@@ -411,30 +415,47 @@ fn find_wrap_break(graphemes: &[(&str, usize)], start: usize, end: usize) -> (us
         }
         idx
     };
-    if graphemes[end].0 == " " {
-        let mut slice_end = end;
-        while slice_end > start && graphemes[slice_end - 1].0 == " " {
-            slice_end -= 1;
-        }
-        if slice_end > start {
-            return (slice_end, skip_spaces(end + 1));
-        }
-    }
     for idx in (start + 1..=end).rev() {
-        let sym = graphemes[idx - 1].0;
-        if sym == " " {
-            let mut slice_end = idx - 1;
-            while slice_end > start && graphemes[slice_end - 1].0 == " " {
-                slice_end -= 1;
-            }
-            if slice_end > start {
-                return (slice_end, skip_spaces(idx));
-            }
-        } else if sym == "·" {
+        if graphemes[idx - 1].0 == "·" {
             return (idx, skip_spaces(idx));
         }
     }
-    (end, end)
+    let break_at_space = |space_idx: usize| -> Option<(usize, usize)> {
+        let next = skip_spaces(space_idx + 1);
+        if next < graphemes.len() && graphemes[next].0 == "·" {
+            return None;
+        }
+        let mut slice_end = space_idx;
+        while slice_end > start && graphemes[slice_end - 1].0 == " " {
+            slice_end -= 1;
+        }
+        (slice_end > start).then_some((slice_end, next))
+    };
+    let is_boundary_space = |space_idx: usize| {
+        let next = skip_spaces(space_idx + 1);
+        (next < graphemes.len() && graphemes[next].0 == ":")
+            || (space_idx > start && graphemes[space_idx - 1].0 == " ")
+    };
+    let search_space = |predicate: &dyn Fn(usize) -> bool| -> Option<(usize, usize)> {
+        if graphemes[end].0 == " "
+            && predicate(end)
+            && let Some(found) = break_at_space(end)
+        {
+            return Some(found);
+        }
+        for idx in (start + 1..=end).rev() {
+            if graphemes[idx - 1].0 == " "
+                && predicate(idx - 1)
+                && let Some(found) = break_at_space(idx - 1)
+            {
+                return Some(found);
+            }
+        }
+        None
+    };
+    search_space(&is_boundary_space)
+        .or_else(|| search_space(&|_| true))
+        .unwrap_or((end, end))
 }
 
 fn join_graphemes(graphemes: &[(&str, usize)], style: Style) -> Line<'static> {
