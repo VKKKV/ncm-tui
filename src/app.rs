@@ -508,6 +508,11 @@ impl App {
             && key.code == KeyCode::Char('q')
             && key.modifiers == KeyModifiers::NONE
         {
+            if self.input.confirming() {
+                self.input.cancel();
+                return;
+            }
+            self.input.cancel();
             self.action(Action::Back);
             return;
         }
@@ -1636,7 +1641,6 @@ impl App {
                         .get(self.selected[ALBUMS])
                         .map(|album| album.title.as_str())
                 })
-                .or(Some("Albums"))
         } else {
             self.playback
                 .track
@@ -1672,7 +1676,18 @@ impl App {
     }
 
     fn update_rows(&mut self) {
-        self.rows[SEARCH] = self.songs.iter().map(song_row).collect();
+        let current = self.playback.track.clone();
+        self.rows[SEARCH] = self
+            .songs
+            .iter()
+            .map(|song| {
+                let mut row = song_row(song);
+                row.current = current
+                    .as_ref()
+                    .is_some_and(|playing| same_track(song, playing));
+                row
+            })
+            .collect();
         self.rows[QUEUE] =
             self.queue
                 .iter()
@@ -1729,7 +1744,16 @@ impl App {
         }
         self.rows[PLAYLISTS] = playlist_rows;
         self.rows[ALBUMS] = if let Some(view) = self.album_view.as_ref() {
-            view.tracks.iter().map(song_row).collect()
+            view.tracks
+                .iter()
+                .map(|track| {
+                    let mut row = song_row(track);
+                    row.current = current
+                        .as_ref()
+                        .is_some_and(|playing| same_track(track, playing));
+                    row
+                })
+                .collect()
         } else {
             self.saved_albums.iter().map(album_row).collect()
         };
@@ -1959,7 +1983,9 @@ impl App {
             {
                 self.next_shuffle_track(now);
             }
-        } else if seen || grace.is_none_or(|until| now >= until) {
+        } else if seen {
+            self.next_shuffle_track(now);
+        } else if grace.is_none_or(|until| now >= until) {
             self.flow = PlaybackFlow::Idle;
         }
     }
@@ -1994,7 +2020,17 @@ impl App {
 
     fn help_max_offset(&self) -> usize {
         let (width, height) = self.viewport;
+        let height = height.saturating_sub(self.help_banner_rows());
         ui::help_max_offset(self.input.help(), height, width)
+    }
+
+    fn help_banner_rows(&self) -> u16 {
+        let error = u16::from(matches!(
+            self.status,
+            BackendStatus::Setup(_) | BackendStatus::Error(_)
+        ));
+        let notice = self.notices[HELP].is_some() || self.message.is_some();
+        error + u16::from(notice)
     }
 
     fn move_selection(&mut self, offset: i32) {
@@ -2014,7 +2050,7 @@ impl App {
     }
 
     pub(crate) fn action(&mut self, action: Action) {
-        if matches!(self.status, BackendStatus::Setup(_)) {
+        if self.setup || matches!(self.status, BackendStatus::Setup(_)) {
             let allowed = match &action {
                 Action::None
                 | Action::Quit
@@ -2077,7 +2113,7 @@ impl App {
             Action::HalfPage(delta) => {
                 let (width, height) = self.viewport;
                 let page = if self.tab == HELP {
-                    ui::help_page_size(height, width)
+                    ui::help_page_size(height.saturating_sub(self.help_banner_rows()), width)
                 } else {
                     ui::page_size(height, width)
                 };
@@ -2403,7 +2439,7 @@ impl App {
             return;
         }
         let tab = match self.tab {
-            QUEUE | PLAYLISTS | ALBUMS => self.tab,
+            QUEUE | SEARCH | PLAYLISTS | ALBUMS => self.tab,
             _ => {
                 self.message = Some("Jump needs a list view".into());
                 return;
@@ -2596,6 +2632,7 @@ impl App {
         }
         self.switch_tab(if playlist { PLAYLISTS } else { SEARCH });
         self.selected[self.tab] = 0;
+        self.last_jump = Some(query.to_lowercase());
         if playlist {
             self.album_view = None;
             self.playlist_query = query.into();

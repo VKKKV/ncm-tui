@@ -350,6 +350,13 @@ impl Input {
         matches!(self.mode, Mode::Confirm)
     }
 
+    pub fn cancel(&mut self) {
+        self.reset_sequence();
+        if matches!(self.mode, Mode::Confirm) {
+            self.mode = Mode::Normal;
+        }
+    }
+
     pub fn paste(&mut self, text: &str) {
         if let Mode::Editing(editor) = &mut self.mode {
             let text: String = text
