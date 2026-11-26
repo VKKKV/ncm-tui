@@ -3,7 +3,7 @@ use std::{
     future::Future,
     io::{self, Write},
     os::unix::fs::OpenOptionsExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
 };
@@ -564,6 +564,49 @@ impl Backend for NcmApi {
     }
 }
 
+fn cookie_from_text(text: &str) -> String {
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() != "cookie" {
+            continue;
+        }
+        let value = value.trim();
+        if let Some(value) = value
+            .strip_prefix('"')
+            .and_then(|value| value.rsplit_once('"'))
+        {
+            return value.0.to_owned();
+        }
+        if let Some(value) = value
+            .strip_prefix('\'')
+            .and_then(|value| value.rsplit_once('\''))
+        {
+            return value.0.to_owned();
+        }
+        return value.to_owned();
+    }
+    text.trim().to_owned()
+}
+
+pub fn import_session(path: &Path) -> Result<(), String> {
+    let text = fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let cookie = cookie_from_text(&text);
+    let has_session = cookie.split(';').any(|pair| {
+        pair.trim_start()
+            .strip_prefix("MUSIC_U=")
+            .is_some_and(|value| !value.is_empty())
+    });
+    if !has_session {
+        return Err(format!(
+            "{} does not contain a MUSIC_U cookie",
+            path.display()
+        ));
+    }
+    write_cookie(&cookie).map_err(|error| format!("could not save session: {error}"))
+}
+
 pub fn login() -> Result<(), String> {
     let mut api = LiveApi::new(None).map_err(|error| error.to_string())?;
     let (key, url) = api.login_start().map_err(|error| error.to_string())?;
@@ -800,6 +843,13 @@ mod tests {
             duration: 10.0,
             ..Track::default()
         }
+    }
+
+    #[test]
+    fn parses_cookie_from_cnmplayer_toml_and_plain_text() {
+        let toml = "cookie = \"MUSIC_U=demo; __csrf=csrf\"\nupdated_at = 1\n";
+        assert_eq!(cookie_from_text(toml), "MUSIC_U=demo; __csrf=csrf");
+        assert_eq!(cookie_from_text("MUSIC_U=demo\n"), "MUSIC_U=demo");
     }
 
     #[test]

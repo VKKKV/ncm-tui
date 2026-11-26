@@ -12,7 +12,7 @@ use std::{
     env,
     ffi::OsString,
     io::{self, Stdout},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -25,23 +25,35 @@ use crossterm::{
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
 
-const USAGE: &str = "Usage: ncm-tui [--demo] [--login]\n\
-    --login  scan a NetEase QR code and save the session cookie.\n\
-    --demo   run with bundled offline data.";
+const USAGE: &str = "Usage: ncm-tui [--demo] [--login] [--import-session <path>]\n\
+    --login                  scan a NetEase QR code and save the session cookie.\n\
+    --import-session <path>  import a CNMPlayer TOML session or a plain cookie file.\n\
+    --demo                   run with bundled offline data.";
 
 #[derive(Default)]
 struct Args {
     demo: bool,
     login: bool,
+    import_session: Option<OsString>,
 }
 
 impl Args {
     fn read(args: impl Iterator<Item = OsString>) -> Result<Option<Self>, String> {
         let mut options = Self::default();
-        for arg in args {
+        let mut args = args;
+        while let Some(arg) = args.next() {
             match arg.to_str() {
                 Some("--demo") => options.demo = true,
                 Some("--login") => options.login = true,
+                Some("--import-session") => {
+                    options.import_session = Some(
+                        args.next()
+                            .filter(|path| {
+                                !path.is_empty() && !path.as_encoded_bytes().starts_with(b"--")
+                            })
+                            .ok_or("--import-session needs a path")?,
+                    );
+                }
                 Some("--help" | "-h") => return Ok(None),
                 _ => return Err(format!("Unknown argument: {}", arg.to_string_lossy())),
             }
@@ -126,6 +138,18 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     };
+    if let Some(path) = options.import_session {
+        return match backend::ncm_api::import_session(Path::new(&path)) {
+            Ok(()) => {
+                println!("Session imported.");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("ncm-tui import-session: {error}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     if options.login {
         return match backend::ncm_api::login() {
             Ok(()) => std::process::ExitCode::SUCCESS,

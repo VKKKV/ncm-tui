@@ -174,6 +174,14 @@ impl Mpv {
         self.command(vec![json!("get_property"), json!(name)])
     }
 
+    fn optional_property(&mut self, name: &str) -> Result<Option<Value>, Error> {
+        match self.property(name) {
+            Ok(value) => Ok(Some(value)),
+            Err(Error::Exit(message)) if message.contains("property unavailable") => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     fn set_volume(&mut self, volume: u8) -> Result<(), Error> {
         self.volume = volume.min(100);
         self.command(vec![
@@ -238,11 +246,20 @@ impl Audio for Mpv {
                 ..AudioState::default()
             });
         }
-        let position = number(self.property("time-pos")?);
-        let duration = number(self.property("duration")?);
-        let pause = boolean(self.property("pause")?);
-        let idle = boolean(self.property("idle-active")?);
-        let volume = number(self.property("volume")?).unwrap_or(f64::from(self.volume));
+        let position = self.optional_property("time-pos")?.and_then(number);
+        let duration = self.optional_property("duration")?.and_then(number);
+        let pause = self
+            .optional_property("pause")?
+            .and_then(|value| value.as_bool())
+            .unwrap_or(true);
+        let idle = self
+            .optional_property("idle-active")?
+            .and_then(|value| value.as_bool())
+            .unwrap_or(true);
+        let volume = self
+            .optional_property("volume")?
+            .and_then(number)
+            .unwrap_or(f64::from(self.volume));
         let volume = volume.round().clamp(0.0, 100.0) as u8;
         self.volume = volume;
         Ok(AudioState {
@@ -263,10 +280,6 @@ impl Drop for Mpv {
 
 fn number(value: Value) -> Option<f64> {
     value.as_f64().filter(|number| number.is_finite())
-}
-
-fn boolean(value: Value) -> bool {
-    value.as_bool().unwrap_or(false)
 }
 
 fn socket_path() -> PathBuf {

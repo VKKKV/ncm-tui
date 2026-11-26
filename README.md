@@ -30,6 +30,16 @@ cookie is written to `$XDG_STATE_HOME/ncm-tui/cookie` (default
 `~/.local/state/ncm-tui/cookie`) with mode 0600. The TUI does not ask for an API
 key or run an interactive credential wizard.
 
+If CNMPlayer already has a valid session, import it explicitly:
+
+```sh
+./target/release/ncm-tui --import-session ~/.config/cnmplayer/auth/session.toml
+```
+
+The importer accepts CNMPlayer's `cookie = "..."` TOML line or a plain cookie
+file, requires `MUSIC_U`, and writes only the session cookie to the same 0600
+state file. It does not read CNMPlayer's configuration on every launch.
+
 Without a saved login the TUI still starts in anonymous mode: search, daily
 recommendations, lyrics, album/playlist reads, and playback URLs work. Liked
 songs, saved playlists, saved albums, and account-specific daily recommendations

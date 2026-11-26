@@ -21,6 +21,9 @@ web API, plus a local `mpv` process.
   (default `~/.local/state/ncm-tui/cookie`), mode 0600.
 - `ncm-tui --login` prints a QR code and polls the login status. On success it
   writes the session cookie; the TUI itself does not run an interactive login.
+- `ncm-tui --import-session <path>` imports a CNMPlayer `session.toml`
+  (`cookie = "..."`) or a plain cookie file. Import is explicit; the backend
+  does not read another application's config on every launch.
 - Without a session, register an anonymous device token. Search, daily
   recommendations, lyrics, reads, and stream URLs remain available; account
   lists are empty until login.
