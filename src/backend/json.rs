@@ -120,6 +120,15 @@ fn duration(value: &Value) -> Option<f64> {
 
 fn track(value: &Value) -> Option<Track> {
     let id = id(value, &["songId", "trackId"]);
+    // Account APIs (red heart, liked-list membership) use the numeric original
+    // ID; newer search responses expose an encrypted resource ID in `id`.
+    let original_id = text(value, &["originalId", "original_id"])
+        .or_else(|| {
+            ["id", "songId", "trackId"].iter().find_map(|key| {
+                text(value, &[*key]).filter(|id| id.bytes().all(|byte| byte.is_ascii_digit()))
+            })
+        })
+        .unwrap_or_default();
     let title = text(value, &["title", "songName", "name", "label"]).or_else(|| scalar(value));
     if title.is_none() && id.is_empty() {
         return None;
@@ -142,6 +151,7 @@ fn track(value: &Value) -> Option<Track> {
     Some(Track {
         title: title.unwrap_or_else(|| id.clone()),
         id,
+        original_id,
         artist: field(value, &["artists", "ar", "artist", "artistName"])
             .and_then(artist)
             .unwrap_or_default(),
@@ -404,6 +414,8 @@ mod tests {
         .unwrap();
         let found = tracks(&search).unwrap();
         assert_eq!(found[0].id, "song-a");
+        assert_eq!(found[0].original_id, "123456789012345678901");
+        assert_eq!(found[0].like_id(), "123456789012345678901");
         assert!(found[0].playable);
         assert!(!found[1].playable);
         assert!(found[2].playable);

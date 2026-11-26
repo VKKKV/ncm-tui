@@ -1,6 +1,9 @@
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct Track {
     pub id: String,
+    /// Numeric ID used by account endpoints such as the red-heart API.
+    /// `id` may be an encrypted resource ID; keep both when the API provides them.
+    pub original_id: String,
     pub title: String,
     pub artist: String,
     pub album: String,
@@ -8,6 +11,16 @@ pub struct Track {
     pub cover: Option<String>,
     pub duration: f64,
     pub playable: bool,
+}
+
+impl Track {
+    pub fn like_id(&self) -> &str {
+        if self.original_id.is_empty() {
+            &self.id
+        } else {
+            &self.original_id
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

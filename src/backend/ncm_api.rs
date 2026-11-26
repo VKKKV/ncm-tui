@@ -300,9 +300,9 @@ impl MusicApi for LiveApi {
         .map(|_| ())
     }
     fn set_liked(&mut self, _uid: &str, id: &str, liked: bool) -> Result<(), Error> {
-        // `/api/song/like` (the SDK's `song_like`) is rejected by the live
-        // service with "后端没有这个功能" when sent as weapi. The red-heart
-        // endpoint used by the working clients is the older `/api/radio/like`.
+        // Account APIs expect the numeric original track id (Track::like_id),
+        // not the encrypted search/playback id. Use the established red-heart
+        // endpoint rather than the newer `/api/song/like` wrapper.
         let query = Query::new()
             .param("id", id)
             .param("like", if liked { "true" } else { "false" });
@@ -447,7 +447,10 @@ impl NcmApi {
             .map_or(audio.position, |duration| audio.position.min(duration));
         let liked = self
             .liked_loaded
-            .then(|| self.current().map(|track| self.liked.contains(&track.id)))
+            .then(|| {
+                self.current()
+                    .map(|track| self.liked.contains(track.like_id()))
+            })
             .flatten();
         Ok(Playback {
             track: self.current().cloned(),
@@ -1102,7 +1105,30 @@ mod tests {
             ]))
             .unwrap();
         let Reply::State(state) = backend.call(&Request::State).unwrap() else {
-            panic!("state");
+            panic!("state")
+        };
+        assert_eq!(state.liked, Some(true));
+    }
+
+    #[test]
+    fn state_matches_liked_songs_by_original_id() {
+        let encrypted = Track {
+            id: "encrypted-id".into(),
+            original_id: "123".into(),
+            title: "one".into(),
+            playable: true,
+            ..Track::default()
+        };
+        let mut backend = NcmApi::with_parts(
+            Box::new(FakeApi::default()),
+            Box::new(FakePlayer::default()),
+        );
+        backend.user_id = Some("42".into());
+        backend.liked.insert("123".into());
+        backend.liked_loaded = true;
+        backend.call(&Request::StartDaily(vec![encrypted])).unwrap();
+        let Reply::State(state) = backend.call(&Request::State).unwrap() else {
+            panic!("state")
         };
         assert_eq!(state.liked, Some(true));
     }

@@ -903,7 +903,7 @@ impl App {
                     .playback
                     .track
                     .as_ref()
-                    .is_some_and(|track| track.id == id)
+                    .is_some_and(|track| track.like_id() == id)
                 {
                     self.playback.liked = Some(liked);
                 }
@@ -1059,7 +1059,7 @@ impl App {
                     .playback
                     .track
                     .as_ref()
-                    .is_some_and(|track| &track.id == id)
+                    .is_some_and(|track| track.like_id() == id)
                 {
                     self.playback.liked = Some(!liked);
                 }
@@ -1115,6 +1115,9 @@ impl App {
             if let Some(known) = known {
                 if track.id.is_empty() {
                     track.id.clone_from(&known.id);
+                }
+                if track.original_id.is_empty() {
+                    track.original_id.clone_from(&known.original_id);
                 }
                 if track.artist.is_empty() {
                     track.artist.clone_from(&known.artist);
@@ -1687,7 +1690,7 @@ impl App {
             self.message = Some("Nothing is playing".into());
             return;
         };
-        if track.id.is_empty() {
+        if track.like_id().is_empty() {
             self.message = Some("Current track has no ID".into());
             return;
         }
@@ -1698,7 +1701,7 @@ impl App {
         } else {
             "Removing from liked songs…".into()
         });
-        self.enqueue(Request::Like(track.id, liked), 0);
+        self.enqueue(Request::Like(track.like_id().to_owned(), liked), 0);
     }
 
     fn favorite_open_album(&mut self) {
@@ -2770,6 +2773,7 @@ mod tests {
         let mut app = App::new(Box::new(TestBackend), Keymap::default()).unwrap();
         app.playback.track = Some(Track {
             id: "song".into(),
+            original_id: "123".into(),
             title: "Song".into(),
             playable: true,
             ..Track::default()
@@ -2782,12 +2786,12 @@ mod tests {
         assert!(
             app.jobs
                 .iter()
-                .any(|job| matches!(job.request, Request::Like(ref id, true) if id == "song"))
+                .any(|job| matches!(job.request, Request::Like(ref id, true) if id == "123"))
         );
 
         app.complete(
             Work {
-                request: Request::Like("song".into(), true),
+                request: Request::Like("123".into(), true),
                 generation: 0,
             },
             Ok(Reply::Ack),
@@ -2801,7 +2805,7 @@ mod tests {
         assert_eq!(app.playback.liked, Some(false));
         app.complete(
             Work {
-                request: Request::Like("song".into(), false),
+                request: Request::Like("123".into(), false),
                 generation: 0,
             },
             Err(Error::InvalidResponse("reset".into())),
