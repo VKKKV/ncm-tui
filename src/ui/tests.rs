@@ -548,3 +548,79 @@ fn conditional_playlist_panel_and_playlists_playing_markers() {
     let both = snapshot(120, 36, &view);
     assert!(line(&both, 19, 86, 34).starts_with("PLAYLIST"));
 }
+
+#[test]
+fn list_rows_truncate_with_ellipsis_and_keep_gap_between_title_and_detail() {
+    let playback = Playback::default();
+    let rows = vec![
+        Row {
+            title: "Masked Dancers: Concerto in G Minor, Op. 6, No. 1".into(),
+            detail: "The Brave Little Abacus · Saved album · sequential".into(),
+            duration: None,
+            playable: true,
+            current: false,
+        },
+        Row {
+            title: "晴天 (钢琴版) [原唱: 周杰伦]".into(),
+            detail: "纪钧瀚 (Bryan Chi) · 钢琴放松曲集".into(),
+            duration: Some(270.0),
+            playable: true,
+            current: false,
+        },
+        Row {
+            title: "123456789012345678901".into(),
+            detail: "Exact Boundary".into(),
+            duration: Some(90.0),
+            playable: true,
+            current: false,
+        },
+    ];
+    let mut view = view(&playback);
+    view.tab = 1;
+    view.rows = &rows;
+    view.selected = 0;
+
+    for (width, height, center_x, center_width, title_cols, detail_cols) in
+        [(120, 36, 23, 62, 28, 27), (80, 24, 23, 56, 25, 24)]
+    {
+        let screen = snapshot(width, height, &view);
+        let row0 = line(&screen, 10, center_x, center_width);
+        let row1 = line(&screen, 11, center_x, center_width);
+        let row2 = line(&screen, 12, center_x, center_width);
+
+        // Title never touches detail: the final column of the title region stays blank.
+        assert_eq!(screen[(center_x + title_cols - 1, 10)].symbol(), " ");
+        assert_eq!(screen[(center_x + title_cols - 1, 11)].symbol(), " ");
+        assert_eq!(screen[(center_x + title_cols - 1, 12)].symbol(), " ");
+
+        assert!(row0.contains("… The Brave"), "row0={row0:?}");
+        assert!(row0.trim_end().ends_with('…'), "row0={row0:?}");
+        assert!(
+            line(&screen, 11, center_x, title_cols)
+                .trim_end()
+                .ends_with('…'),
+            "row1={row1:?}"
+        );
+        assert_eq!(screen[(center_x + title_cols, 11)].symbol(), "纪");
+        assert!(
+            line(&screen, 11, center_x + title_cols, detail_cols)
+                .trim_end()
+                .ends_with('…'),
+            "row1={row1:?}"
+        );
+        assert!(row1.trim_end().ends_with("4:30"), "row1={row1:?}");
+        if width == 80 {
+            assert!(!row2.contains('…'), "exact 21-col fit should not ellipsize");
+            assert!(row2.contains("123456789012345678901 Exact Boundary"));
+        }
+        assert_eq!(
+            (0..height)
+                .filter(|&y| {
+                    let row = line(&screen, y, center_x, center_width);
+                    row.contains("Masked") || row.contains('晴') || row.contains("12345")
+                })
+                .count(),
+            3
+        );
+    }
+}

@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Modifier, Style};
@@ -103,16 +105,28 @@ pub(super) fn rows(frame: &mut Frame, area: Rect, view: &View<'_>, empty: &str) 
         } else {
             MUTED
         };
+        let title_gap = usize::from(detail_width > 0);
+        let title_max = usize::from(title.width).saturating_sub(3 + title_gap);
+        let detail_gap = usize::from(
+            duration_width > 0
+                && item.duration.is_some_and(|seconds| {
+                    time(seconds).chars().count() >= usize::from(duration_width)
+                }),
+        );
+        let detail_max = usize::from(detail.width).saturating_sub(detail_gap);
         frame.render_widget(
             Line::from(vec![
                 Span::styled(marker, marker_style),
                 Span::styled(state, style),
                 Span::raw(" "),
-                Span::styled(clean(&item.title), style),
+                Span::styled(fit(&item.title, title_max), style),
             ]),
             title,
         );
-        frame.render_widget(Line::styled(clean(&item.detail), secondary), detail);
+        frame.render_widget(
+            Line::styled(fit(&item.detail, detail_max), secondary),
+            detail,
+        );
         if let Some(seconds) = item.duration {
             frame.render_widget(
                 Line::styled(time(seconds), secondary).alignment(Alignment::Right),
@@ -120,6 +134,38 @@ pub(super) fn rows(frame: &mut Frame, area: Rect, view: &View<'_>, empty: &str) 
             );
         }
     }
+}
+
+fn fit(raw: &str, max_width: usize) -> Cow<'_, str> {
+    match clean(raw) {
+        Cow::Borrowed(text) => truncate(text, max_width),
+        Cow::Owned(text) => Cow::Owned(truncate(&text, max_width).into_owned()),
+    }
+}
+
+fn truncate(text: &str, max_width: usize) -> Cow<'_, str> {
+    if max_width == 0 {
+        return Cow::Borrowed("");
+    }
+    if Span::raw(text).width() <= max_width {
+        return Cow::Borrowed(text);
+    }
+    let budget = max_width.saturating_sub(Span::raw("…").width());
+    let mut out = String::new();
+    let mut used = 0;
+    for grapheme in Line::raw(text).styled_graphemes(Style::default()) {
+        let width = Span::raw(grapheme.symbol).width();
+        if used + width > budget {
+            break;
+        }
+        out.push_str(grapheme.symbol);
+        used += width;
+    }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out.push('…');
+    Cow::Owned(out)
 }
 
 pub(super) fn setup(frame: &mut Frame, area: Rect, view: &View<'_>) {
