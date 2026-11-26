@@ -247,6 +247,7 @@ pub struct App {
     in_flight: bool,
     in_flight_toggle: bool,
     desired_paused: Option<bool>,
+    desired_volume: Option<u8>,
     send: Option<mpsc::Sender<Work>>,
     recv: mpsc::Receiver<BackendReply>,
     worker: Option<thread::JoinHandle<()>>,
@@ -338,6 +339,7 @@ impl App {
             in_flight: false,
             in_flight_toggle: false,
             desired_paused: None,
+            desired_volume: None,
             send: Some(send),
             recv,
             worker: Some(worker),
@@ -933,7 +935,11 @@ impl App {
                 self.update_rows();
             }
             (Lyrics(_), Ok(Reply::Lyrics(lyrics))) => self.lyrics = lyrics,
-            (Pause | Resume | Seek(_) | Volume(_), Ok(Reply::Ack)) => self.refresh_state(),
+            (Volume(_), Ok(Reply::Ack)) => {
+                self.finish_volume();
+                self.refresh_state();
+            }
+            (Pause | Resume | Seek(_), Ok(Reply::Ack)) => self.refresh_state(),
             (Play(track), Ok(Reply::Ack)) => {
                 self.last_played = Some(track);
                 self.set_playlist_source(None);
@@ -1198,6 +1204,10 @@ impl App {
                 self.message = Some(text);
             }
             Request::Lyrics(_) => self.message = Some(format!("Lyrics: {text}")),
+            Request::Volume(_) => {
+                self.finish_volume();
+                self.message = Some(text);
+            }
             _ => self.message = Some(text),
         }
     }
@@ -2230,15 +2240,37 @@ impl App {
     }
 
     fn volume(&mut self, value: i32) {
-        self.enqueue(Request::Volume(value.clamp(0, 100) as u8), 0);
+        let value = value.clamp(0, 100) as u8;
+        self.desired_volume = Some(value);
+        self.enqueue(Request::Volume(value), 0);
+    }
+
+    fn finish_volume(&mut self) {
+        if self
+            .jobs
+            .iter()
+            .any(|job| matches!(job.request, Request::Volume(_)))
+        {
+            return;
+        }
+        self.desired_volume = None;
     }
 
     fn adjust_volume(&mut self, delta: i32) {
-        let previous = self.jobs.back().and_then(|job| match job.request {
-            Request::Volume(value) => Some(value),
-            _ => None,
-        });
-        if previous.is_some() {
+        let previous = self
+            .jobs
+            .back()
+            .and_then(|job| match job.request {
+                Request::Volume(value) => Some(value),
+                _ => None,
+            })
+            .or(self.desired_volume);
+        if previous.is_some()
+            && self
+                .jobs
+                .back()
+                .is_some_and(|job| matches!(job.request, Request::Volume(_)))
+        {
             self.jobs.pop_back();
         }
         self.volume(i32::from(previous.unwrap_or(self.playback.volume)).saturating_add(delta));
