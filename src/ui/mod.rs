@@ -113,6 +113,7 @@ fn center_sections(
     inline_cover: bool,
     list: bool,
     has_track: bool,
+    feedback: bool,
 ) -> (Rect, Rect, u16) {
     let cover = if inline_cover && has_track && !list && area.width >= 8 {
         let available = area.height.saturating_sub(NOW_HEADER + 2);
@@ -126,11 +127,8 @@ fn center_sections(
         0
     };
     let height = area.height.saturating_sub(cover);
-    let header = if list {
-        LIST_HEADER.min(height)
-    } else {
-        NOW_HEADER.min(height)
-    };
+    let header = if list { LIST_HEADER } else { NOW_HEADER };
+    let header = header.saturating_sub(u16::from(!feedback)).min(height);
     let (context, content) = take_rows(area, header + cover);
     (context, content, cover)
 }
@@ -140,7 +138,7 @@ pub fn page_size(height: u16, width: u16) -> usize {
         return 0;
     }
     let screen = Screen::new(Rect::new(0, 0, width, height));
-    let (_, body, _) = center_sections(screen.center, screen.covers.is_empty(), true, false);
+    let (_, body, _) = center_sections(screen.center, screen.covers.is_empty(), true, false, true);
     usize::from(body.height.saturating_sub(1))
 }
 
@@ -183,11 +181,17 @@ pub fn draw(frame: &mut Frame, view: &View<'_>) {
         lists::help(frame, content, view);
         return;
     }
+    let feedback = matches!(
+        view.status,
+        BackendStatus::Error(_) | BackendStatus::Setup(_)
+    ) || view.message.is_some()
+        || (view.tab == 0 && view.notice.is_some());
     let (context, content, cover_height) = center_sections(
         screen.center,
         screen.covers.is_empty(),
         matches!(view.tab, 1..=4),
         view.playback.track.is_some(),
+        feedback,
     );
     now::header(
         frame,
