@@ -89,8 +89,8 @@ const HORIZONTAL: u16 = 80;
 const GUTTER: u16 = 2;
 const COLUMN_GAP: u16 = 2;
 const RAIL_WIDTH: u16 = 13;
-const WIDE_COVER: u16 = 34;
-const COMPACT_COVER: u16 = 20;
+const MIN_CENTER: u16 = 46;
+const MAX_COVER: u16 = 34;
 const NOW_HEADER: u16 = 7;
 const LIST_HEADER: u16 = NOW_HEADER;
 const INLINE_COVER: u16 = 12;
@@ -113,26 +113,28 @@ impl Screen {
             let (_, main) = take_cols(main, pad);
             let (center, _) = take_cols(main, main.width.saturating_sub(pad));
             (rail, center, Rect::default())
-        } else {
+        } else if !show_covers {
             let (_, body) = take_cols(body, GUTTER);
             let (body, _) = take_cols(body, body.width.saturating_sub(GUTTER));
             let (rail, rest) = take_cols(body, RAIL_WIDTH);
-            let (_, rest) = take_cols(rest, COLUMN_GAP);
-            let cover_width = if !show_covers {
-                0
-            } else if area.width >= WIDE {
-                WIDE_COVER
-            } else if area.width >= COMPACT {
-                COMPACT_COVER
+            let (_, center) = take_cols(rest, COLUMN_GAP);
+            (rail, center, Rect::default())
+        } else {
+            let min_side = GUTTER + RAIL_WIDTH + COLUMN_GAP;
+            let max_side = GUTTER + MAX_COVER + COLUMN_GAP;
+            let target_center = (body.width / 2).max(MIN_CENTER);
+            let side = (body.width.saturating_sub(target_center) / 2).clamp(min_side, max_side);
+            let (left_zone, rest) = take_cols(body, side);
+            let (center, right_zone) =
+                take_cols(rest, body.width.saturating_sub(side.saturating_mul(2)));
+            let (_, left_inner) = take_cols(left_zone, GUTTER);
+            let (rail, _) = take_cols(left_inner, left_inner.width.saturating_sub(COLUMN_GAP));
+            let covers = if area.width >= COMPACT {
+                let (_, right_inner) = take_cols(right_zone, COLUMN_GAP);
+                let (covers, _) = take_cols(right_inner, right_inner.width.saturating_sub(GUTTER));
+                covers
             } else {
-                0
-            };
-            let (center, covers) = if cover_width > 0 {
-                let (main, covers) = take_cols(rest, rest.width.saturating_sub(cover_width));
-                let (center, _) = take_cols(main, main.width.saturating_sub(COLUMN_GAP));
-                (center, covers)
-            } else {
-                (rest, Rect::default())
+                Rect::default()
             };
             (rail, center, covers)
         };

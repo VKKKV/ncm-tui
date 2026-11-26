@@ -8,6 +8,7 @@ use super::{View, row};
 
 const TABS: [&str; 6] = ["now", "search", "queue", "playlists", "albums", "help"];
 const FULL_HORIZONTAL: u16 = 55;
+const VERTICAL_WIDTH: u16 = 13;
 
 pub(super) fn draw(frame: &mut Frame, area: Rect, view: &View<'_>, horizontal: bool) {
     let mut spans = Vec::new();
@@ -47,13 +48,21 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, view: &View<'_>, horizontal: b
         } else {
             let marker = if focused { "▌" } else { " " };
             let number_style = if focused { style } else { MUTED };
+            let row_area = row(area, offset + index as u16);
+            let pad = row_area.width.saturating_sub(VERTICAL_WIDTH) / 2;
+            let tab_area = Rect::new(
+                row_area.x + pad,
+                row_area.y,
+                row_area.width.saturating_sub(pad),
+                row_area.height,
+            );
             frame.render_widget(
                 Line::from(vec![
                     Span::styled(marker, if focused { RED } else { BOLD }),
                     Span::styled(format!("{number}  "), number_style),
                     Span::styled(format!("{label:<9}"), style),
                 ]),
-                row(area, offset + index as u16),
+                tab_area,
             );
         }
     }
