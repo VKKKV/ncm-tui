@@ -8,6 +8,7 @@ mod theme;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
+use ratatui::text::Line;
 use ratatui::widgets::Block;
 use ratatui_image::picker::Picker;
 
@@ -105,12 +106,6 @@ impl Screen {
             bottom,
         }
     }
-
-    fn help_sections(&self) -> (Rect, Rect, u16) {
-        let header = 6.min(self.center.height);
-        let (context, content) = take_rows(self.center, header);
-        (context, content, 0)
-    }
 }
 
 fn center_sections(area: Rect, inline_cover: bool, list: bool) -> (Rect, Rect, u16) {
@@ -147,21 +142,16 @@ pub fn page_size(height: u16, width: u16) -> usize {
 /// Last scroll offset for the Help body at the current terminal size.
 pub(crate) fn help_max_offset(help: &KeymapHelp, height: u16, width: u16) -> usize {
     let screen = Screen::new(Rect::new(0, 0, width, height));
-    let (_, body, _) = screen.help_sections();
-    if body.is_empty() {
+    if screen.center.is_empty() {
         return 0;
     }
-    lists::Help::new(help, body.width).max_offset(body.height)
+    lists::Help::new(help, screen.center.width).max_offset(screen.center.height)
 }
 
 /// Number of visible text rows on the Help tab.
 pub(crate) fn help_page_size(height: u16, width: u16) -> usize {
     let screen = Screen::new(Rect::new(0, 0, width, height));
-    let (_, body, _) = screen.help_sections();
-    if body.is_empty() {
-        return 0;
-    }
-    usize::from(body.height)
+    usize::from(screen.center.height)
 }
 
 pub fn draw(frame: &mut Frame, view: &View<'_>) {
@@ -185,21 +175,39 @@ pub fn draw(frame: &mut Frame, view: &View<'_>) {
         lists::setup(frame, screen.center, view);
         return;
     }
-    let (context, content, cover_height) = if view.tab == 5 {
-        screen.help_sections()
-    } else {
-        center_sections(
-            screen.center,
-            screen.covers.is_empty(),
-            matches!(view.tab, 1..=4),
-        )
-    };
+    if view.tab == 5 {
+        let content = help_status(frame, screen.center, view);
+        lists::help(frame, content, view);
+        return;
+    }
+    let (context, content, cover_height) = center_sections(
+        screen.center,
+        screen.covers.is_empty(),
+        matches!(view.tab, 1..=4),
+    );
     now::header(frame, context, view, cover_height);
     match view.tab {
         0 => now::body(frame, content, view),
-        5 => lists::help(frame, content, view),
         _ => lists::draw(frame, content, view),
     }
+}
+
+fn help_status(frame: &mut Frame, mut area: Rect, view: &View<'_>) -> Rect {
+    if let BackendStatus::Setup(reason) | BackendStatus::Error(reason) = view.status {
+        let (banner, rest) = take_rows(area, 1);
+        frame.render_widget(Line::styled(theme::clean(reason), theme::RED), banner);
+        area = rest;
+    }
+    if let Some(notice) = view.notice {
+        let (banner, rest) = take_rows(area, 1);
+        frame.render_widget(Line::styled(theme::clean(notice), theme::RED), banner);
+        area = rest;
+    } else if let Some(message) = view.message {
+        let (banner, rest) = take_rows(area, 1);
+        frame.render_widget(Line::styled(theme::clean(message), theme::MUTED), banner);
+        area = rest;
+    }
+    area
 }
 
 fn take_rows(area: Rect, rows: u16) -> (Rect, Rect) {

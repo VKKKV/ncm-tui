@@ -284,6 +284,12 @@ fn help_and_setup_show_commands_and_confirm_prompts() {
             .join("\n")
     };
     let help = text(&view);
+    assert!(!help.contains("NOW PLAYING"));
+    assert!(!help.contains("Nothing playing"));
+    assert_eq!(
+        line(&snapshot(120, 36, &view), 2, 23, 62).trim_end(),
+        "KEYMAP"
+    );
     for entry in [
         "PLAY",
         ":seek <s>|+s|-s",
@@ -295,6 +301,7 @@ fn help_and_setup_show_commands_and_confirm_prompts() {
     let status = BackendStatus::Setup("ncm-api is missing".into());
     view.status = &status;
     let help_while_unconfigured = text(&view);
+    assert!(!help_while_unconfigured.contains("NOW PLAYING"));
     assert!(help_while_unconfigured.contains("KEYMAP"));
     assert!(help_while_unconfigured.contains("ncm-api is missing"));
     view.tab = 0;
@@ -316,7 +323,7 @@ fn help_rows(width: u16, height: u16, view: &mut View<'_>) -> Vec<String> {
     for offset in 0..=max {
         view.help_offset = offset;
         let screen = snapshot(width, height, view);
-        for y in 8..height - 1 {
+        for y in 2..height - 1 {
             let row = line(&screen, y, x, columns);
             if !rows.contains(&row) {
                 rows.push(row);
@@ -410,7 +417,7 @@ fn help_scroll_reaches_every_binding_and_clamps_to_last_page() {
     view.tab = 5;
     view.vim_keymap = &keymap;
     for (width, height) in [(120, 36), (80, 24)] {
-        assert_eq!(help_page_size(height, width), usize::from(height - 9));
+        assert_eq!(help_page_size(height, width), usize::from(height - 3));
         let last_offset = help_max_offset(&keymap, height, width);
         assert!(last_offset > 0);
         let rows = help_rows(width, height, &mut view);
