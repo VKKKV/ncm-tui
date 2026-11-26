@@ -51,7 +51,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, view: &View<'_>, horizontal: b
                 Line::from(vec![
                     Span::styled(marker, if focused { RED } else { BOLD }),
                     Span::styled(format!("{number}  "), number_style),
-                    Span::styled(format!("{label:>13}"), style),
+                    Span::styled(format!("{label:<9}"), style),
                 ]),
                 row(area, offset + index as u16),
             );

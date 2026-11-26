@@ -83,9 +83,11 @@ pub struct Row {
 }
 
 const WIDE: u16 = 100;
-
 const COMPACT: u16 = 86;
 const HORIZONTAL: u16 = 80;
+const GUTTER: u16 = 2;
+const COLUMN_GAP: u16 = 2;
+const RAIL_WIDTH: u16 = 13;
 const WIDE_COVER: u16 = 34;
 const COMPACT_COVER: u16 = 20;
 const NOW_HEADER: u16 = 7;
@@ -106,24 +108,35 @@ impl Screen {
         let (top, rest) = take_rows(area, u16::from(area.height > 1));
         let (rule, rest) = take_rows(rest, u16::from(area.height >= 6));
         let (body, bottom) = take_rows(rest, rest.height.saturating_sub(1));
-        let (rail, main) = if area.width < HORIZONTAL {
-            take_rows(body, 1)
+        let (rail, center, covers) = if area.width < HORIZONTAL {
+            let (rail, main) = take_rows(body, 1);
+            let pad = u16::from(main.width >= 10);
+            let (_, main) = take_cols(main, pad);
+            let (center, _) = take_cols(main, main.width.saturating_sub(pad));
+            (rail, center, Rect::default())
         } else {
-            take_cols(body, 22)
+            let (_, body) = take_cols(body, GUTTER);
+            let (body, _) = take_cols(body, body.width.saturating_sub(GUTTER));
+            let (rail, rest) = take_cols(body, RAIL_WIDTH);
+            let (_, rest) = take_cols(rest, COLUMN_GAP);
+            let cover_width = if !show_covers {
+                0
+            } else if area.width >= WIDE {
+                WIDE_COVER
+            } else if area.width >= COMPACT {
+                COMPACT_COVER
+            } else {
+                0
+            };
+            let (center, covers) = if cover_width > 0 {
+                let (main, covers) = take_cols(rest, rest.width.saturating_sub(cover_width));
+                let (center, _) = take_cols(main, main.width.saturating_sub(COLUMN_GAP));
+                (center, covers)
+            } else {
+                (rest, Rect::default())
+            };
+            (rail, center, covers)
         };
-        let cover_width = if !show_covers {
-            0
-        } else if area.width >= WIDE {
-            WIDE_COVER
-        } else if area.width >= COMPACT {
-            COMPACT_COVER
-        } else {
-            0
-        };
-        let (main, covers) = take_cols(main, main.width.saturating_sub(cover_width));
-        let pad = u16::from(main.width >= 10);
-        let (_, main) = take_cols(main, pad);
-        let (center, _) = take_cols(main, main.width.saturating_sub(pad));
         Self {
             top,
             rule,

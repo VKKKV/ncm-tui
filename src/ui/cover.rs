@@ -2,11 +2,10 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
 use ratatui::text::Line;
-use ratatui::widgets::{Block, Borders};
 use ratatui_image::picker::Picker;
 
 use super::take_rows;
-use super::theme::{MUTED, RULE};
+use super::theme::MUTED;
 use crate::cover::Art;
 
 pub(super) fn panel(
@@ -17,19 +16,17 @@ pub(super) fn panel(
     seed: &str,
     picker: Option<&Picker>,
 ) {
-    let max_height = (area.width / 2).saturating_add(1).min(18);
+    let max_height = (area.width / 2).min(18);
     let image_height = area.height.saturating_sub(1).min(max_height);
-    if image_height < 3 || area.height < 4 {
+    let image_width = area.width.min(image_height.saturating_mul(2));
+    if image_height < 2 || image_width < 2 || area.height < 3 {
         return;
     }
     let height = image_height + 1;
-    let block = Rect::new(
-        area.x,
-        area.y + area.height.saturating_sub(height) / 2,
-        area.width,
-        height,
-    );
-    let (heading, body) = take_rows(block, 1);
+    let y = area.y + area.height.saturating_sub(height) / 2;
+    let x = area.x + area.width.saturating_sub(image_width) / 2;
+    let heading = Rect::new(x, y, image_width, 1);
+    let body = Rect::new(x, y + 1, image_width, image_height);
     frame.render_widget(Line::styled(label, MUTED), heading);
     picture(frame, body, art, seed, picker);
 }
@@ -41,21 +38,18 @@ pub(super) fn picture(
     seed: &str,
     picker: Option<&Picker>,
 ) {
-    let max_height = (area.width / 2).saturating_add(1).min(18);
+    let max_height = (area.width / 2).min(18);
     let height = area.height.min(max_height);
-    let width = area.width.min(2 * height.saturating_sub(1));
-    if width < 3 || height < 3 {
+    let width = area.width.min(height.saturating_mul(2));
+    if width < 2 || height < 2 {
         return;
     }
-    let border = Block::default().borders(Borders::ALL).border_style(RULE);
-    let outer = Rect::new(
+    let inner = Rect::new(
         area.x + area.width.saturating_sub(width) / 2,
         area.y + area.height.saturating_sub(height) / 2,
         width,
         height,
     );
-    let inner = border.inner(outer);
-    frame.render_widget(border, outer);
 
     if let Some(art) = art
         && art.render(frame, inner, picker)
