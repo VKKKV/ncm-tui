@@ -272,9 +272,97 @@ fn dispatch(app: &mut App, line: &str) -> Value {
             status(app)
         }
         "add" => {
-            app.action(Action::Add);
+            if let Some(rest) = argument.strip_prefix("album ") {
+                let Ok(index) = rest.trim().parse::<usize>() else {
+                    return error("usage: add album <index>");
+                };
+                app.action(Action::Back);
+                app.command("tab 5");
+                app.select(index);
+                app.action(Action::Add);
+                settle(app);
+                status(app)
+            } else if let Some(rest) = argument.strip_prefix("playlist ") {
+                let Ok(index) = rest.trim().parse::<usize>() else {
+                    return error("usage: add playlist <index>");
+                };
+                app.command("tab 4");
+                app.select(index);
+                app.action(Action::Add);
+                settle(app);
+                status(app)
+            } else {
+                app.action(Action::Add);
+                settle(app);
+                status(app)
+            }
+        }
+        "remove" => {
+            app.command("tab 3");
+            if !argument.is_empty() {
+                let Ok(index) = argument.parse::<usize>() else {
+                    return error("usage: remove [index]");
+                };
+                app.select(index);
+            }
+            app.action(Action::Remove);
+            settle(app);
+            list(app)
+        }
+        "move" => {
+            let mut parts = argument.split_whitespace();
+            let (Some(from), Some(to), None) = (parts.next(), parts.next(), parts.next()) else {
+                return error("usage: move <from> <to>");
+            };
+            let (Ok(from), Ok(to)) = (from.parse::<usize>(), to.parse::<usize>()) else {
+                return error("usage: move <from> <to>");
+            };
+            app.command("tab 3");
+            app.select(from);
+            app.action(Action::ShiftQueue(to as i32 - from as i32));
+            settle(app);
+            list(app)
+        }
+        "queue-up" => {
+            app.command("tab 3");
+            app.action(Action::ShiftQueue(-1));
+            settle(app);
+            list(app)
+        }
+        "queue-down" => {
+            app.command("tab 3");
+            app.action(Action::ShiftQueue(1));
+            settle(app);
+            list(app)
+        }
+        "current" => {
+            app.action(Action::Current);
+            status(app)
+        }
+        "favorite" => {
+            app.action(Action::Favorite);
             settle(app);
             status(app)
+        }
+        "back" => {
+            app.action(Action::Back);
+            settle(app);
+            list(app)
+        }
+        "next-match" => {
+            app.action(Action::NextMatch);
+            list(app)
+        }
+        "prev-match" => {
+            app.action(Action::PrevMatch);
+            list(app)
+        }
+        "goto" => {
+            let Ok(index) = argument.parse::<usize>() else {
+                return error("usage: goto <zero-based-index>");
+            };
+            app.action(Action::Goto(index));
+            list(app)
         }
         "clear" => {
             app.action(Action::Clear);
@@ -489,13 +577,16 @@ fn help() -> Value {
             "list (alias: rows)",
             "play | pause | toggle | next | prev (alias: previous)",
             "volume <0-100> (alias: vol) | seek <seconds>",
-            "like | add | clear",
+            "like | favorite | clear",
+            "add [album <index> | playlist <index>]",
+            "remove [index] | move <from> <to> | queue-up | queue-down",
             "search <query>",
             "playlist <query>",
             "daily | liked | album | refresh",
             "library (alias: playlists) | queue | playlists | albums | now",
             "tab <1-6>",
-            "select <zero-based-index> | open (alias: enter) | up | down | first | last",
+            "select <index> | goto <index> | current | open (alias: enter) | back",
+            "up | down | first | last | next-match | prev-match",
             "quit"
         ]
     })

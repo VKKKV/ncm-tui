@@ -122,7 +122,10 @@ daemon 返回失败时输出 `{"ok":false,"error":"..."}` 并返回非 0，socke
 | `next` / `prev` | 下一首、上一首 |
 | `volume <0-100>` / `seek <秒>` | 设置音量、跳转进度 |
 | `like` | 切换当前歌曲爱心 |
-| `add` / `clear` | 添加选中项到队列 / 清空队列 |
+| `favorite` | 收藏当前打开的专辑 |
+| `add` | 添加选中项到队列；`add album <序号>` / `add playlist <序号>` 追加整张 |
+| `remove [序号]` / `clear` | 删除选中或指定队列项 / 清空队列 |
+| `move <from> <to>` / `queue-up` / `queue-down` | 移动队列项 |
 | `search <查询>` | 搜索歌曲并列出结果；结果可能仍在加载，查看 `pending` |
 | `playlist <查询>` | 搜索歌单并列出结果 |
 | `daily` / `liked` | 开始日推 / 喜欢的音乐 |
@@ -130,8 +133,11 @@ daemon 返回失败时输出 `{"ok":false,"error":"..."}` 并返回非 0，socke
 | `queue` / `playlists` / `albums` / `now` | 切换并列出页面 |
 | `tab <1-6>` | 切换到指定页面 |
 | `select <从 0 开始的序号>` | 选择当前页面的行 |
-| `open` / `enter` | 播放选中的歌曲、歌单或整张专辑 |
+| `goto <从 0 开始的序号>` | 跳转到当前页面的指定行 |
+| `current` | 跳到正在播放的行 |
+| `open` / `enter` / `back` | 播放选中的歌曲、歌单或整张专辑 / 关闭专辑页 |
 | `up` / `down` / `first` / `last` | 移动选择 |
+| `next-match` / `prev-match` | 重复上一次搜索跳转 |
 | `quit` | 停止 daemon 并清理 socket |
 
 例如搜索后播放第一首：
