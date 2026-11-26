@@ -621,8 +621,12 @@ impl Backend for NcmApi {
             }
             PlayStandalone(track) => {
                 self.load_track(track)?;
-                self.queue = vec![track.clone()];
-                self.index = Some(0);
+                if let Some(index) = self.queue.iter().position(|queued| queued.id == track.id) {
+                    self.index = Some(index);
+                } else {
+                    self.queue.push(track.clone());
+                    self.index = Some(self.queue.len() - 1);
+                }
                 self.loaded_at = Some(Instant::now());
                 Ok(Reply::Ack)
             }
