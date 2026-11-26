@@ -1,6 +1,6 @@
 mod json;
 pub mod ncm_api;
-mod player;
+pub(crate) mod player;
 
 use crate::model::{Album, BackendStatus, Lyric, Playback, Playlist, Track};
 use std::{fmt, io};

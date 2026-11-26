@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     io,
-    sync::{Arc, Condvar, Mutex, mpsc},
+    sync::{Arc, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -24,7 +24,6 @@ const POLL: Duration = Duration::from_millis(1750);
 const STALL_AFTER: Duration = Duration::from_secs(5);
 const BUFFER_RETRY: Duration = Duration::from_secs(4);
 const RESUME_GRACE: Duration = Duration::from_secs(6);
-const WORKER_SHUTDOWN_WAIT: Duration = Duration::from_millis(250);
 const MAX_PENDING: usize = 32;
 const SEARCH: usize = 1;
 const QUEUE: usize = 2;
@@ -248,7 +247,6 @@ pub struct App {
     desired_paused: Option<bool>,
     send: Option<mpsc::Sender<Work>>,
     recv: mpsc::Receiver<BackendReply>,
-    worker_done: Arc<(Mutex<bool>, Condvar)>,
     worker: Option<thread::JoinHandle<()>>,
     factory: Option<BackendFactory>,
     next_poll: Instant,
@@ -257,15 +255,12 @@ pub struct App {
 type WorkerParts = (
     mpsc::Sender<Work>,
     mpsc::Receiver<BackendReply>,
-    Arc<(Mutex<bool>, Condvar)>,
     thread::JoinHandle<()>,
 );
 
 fn spawn_worker(mut backend: Box<dyn Backend>) -> io::Result<WorkerParts> {
     let (send, requests) = mpsc::channel::<Work>();
     let (answers, recv) = mpsc::channel();
-    let worker_done = Arc::new((Mutex::new(false), Condvar::new()));
-    let done = Arc::clone(&worker_done);
     let worker = thread::Builder::new()
         .name("ncm-api".into())
         .spawn(move || {
@@ -276,13 +271,8 @@ fn spawn_worker(mut backend: Box<dyn Backend>) -> io::Result<WorkerParts> {
                 }
             }
             drop(backend);
-            let (lock, cvar) = &*done;
-            if let Ok(mut finished) = lock.lock() {
-                *finished = true;
-            }
-            cvar.notify_all();
         })?;
-    Ok((send, recv, worker_done, worker))
+    Ok((send, recv, worker))
 }
 
 impl App {
@@ -296,7 +286,7 @@ impl App {
         factory: Option<BackendFactory>,
         keymap: Keymap,
     ) -> io::Result<Self> {
-        let (send, recv, worker_done, worker) = spawn_worker(backend)?;
+        let (send, recv, worker) = spawn_worker(backend)?;
         let now = Instant::now();
         let mut app = Self {
             tab: 0,
@@ -351,7 +341,6 @@ impl App {
             desired_paused: None,
             send: Some(send),
             recv,
-            worker_done,
             worker: Some(worker),
             factory,
             next_poll: now + POLL,
@@ -614,10 +603,9 @@ impl App {
             }
         };
         match spawn_worker(backend) {
-            Ok((send, recv, worker_done, worker)) => {
+            Ok((send, recv, worker)) => {
                 self.send = Some(send);
                 self.recv = recv;
-                self.worker_done = worker_done;
                 self.worker = Some(worker);
                 self.in_flight = false;
                 self.in_flight_toggle = false;
@@ -2707,9 +2695,8 @@ impl App {
 impl Drop for App {
     fn drop(&mut self) {
         self.send.take();
-        let (lock, cvar) = &*self.worker_done;
-        if let Ok(guard) = lock.lock() {
-            let _ = cvar.wait_timeout_while(guard, WORKER_SHUTDOWN_WAIT, |done| !*done);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
         }
     }
 }
@@ -3945,6 +3932,53 @@ mod tests {
         .unwrap();
         drop(app);
         assert!(dropped.load(Ordering::SeqCst));
+
+        // Even when the backend takes longer than 250ms, Drop joins and waits for cleanup.
+        struct SlowBackend {
+            entered: Arc<AtomicBool>,
+            finished: Arc<AtomicBool>,
+            dropped: Arc<AtomicBool>,
+        }
+        impl Backend for SlowBackend {
+            fn call(&mut self, request: &Request) -> Result<Reply, Error> {
+                match request {
+                    Request::Probe => {
+                        self.entered.store(true, Ordering::SeqCst);
+                        thread::sleep(Duration::from_millis(350));
+                        self.finished.store(true, Ordering::SeqCst);
+                        Ok(Reply::Status(BackendStatus::Ready))
+                    }
+                    _ => Ok(Reply::Ack),
+                }
+            }
+        }
+        impl Drop for SlowBackend {
+            fn drop(&mut self) {
+                self.dropped.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let entered = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
+        let slow_dropped = Arc::new(AtomicBool::new(false));
+        let mut slow_app = App::new(
+            Box::new(SlowBackend {
+                entered: Arc::clone(&entered),
+                finished: Arc::clone(&finished),
+                dropped: Arc::clone(&slow_dropped),
+            }),
+            Keymap::default(),
+        )
+        .unwrap();
+        slow_app.tick(Instant::now());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !entered.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(2));
+        }
+        drop(slow_app);
+        assert!(finished.load(Ordering::SeqCst));
+        assert!(slow_dropped.load(Ordering::SeqCst));
     }
 
     #[test]

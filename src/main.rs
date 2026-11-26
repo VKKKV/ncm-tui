@@ -16,6 +16,10 @@ use std::{
     ffi::OsString,
     io::{self, Stdout, Write},
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -141,12 +145,25 @@ fn image_picker() -> Picker {
     picker
 }
 
+pub(crate) fn shutdown_signal() -> io::Result<Arc<AtomicBool>> {
+    let flag = Arc::new(AtomicBool::new(false));
+    for sig in [
+        signal_hook::consts::SIGTERM,
+        signal_hook::consts::SIGINT,
+        signal_hook::consts::SIGHUP,
+    ] {
+        signal_hook::flag::register(sig, Arc::clone(&flag))?;
+    }
+    Ok(flag)
+}
+
 fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, mut app: App) -> io::Result<()> {
+    let stop = shutdown_signal()?;
     let size = terminal.size()?;
     app.resize(size.width, size.height);
     let mut dirty = true;
     let mut draw_at = Instant::now();
-    while !app.quit {
+    while !app.quit && !stop.load(Ordering::Relaxed) {
         let now = Instant::now();
         dirty |= app.tick(now);
         if dirty || now >= draw_at {

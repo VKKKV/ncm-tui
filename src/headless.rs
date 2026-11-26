@@ -71,6 +71,7 @@ pub(crate) fn client(command: &str) -> Result<(String, bool), String> {
 }
 
 pub(crate) fn run(mut app: App) -> Result<(), String> {
+    let stop = crate::shutdown_signal().map_err(|error| format!("headless signals: {error}"))?;
     let path = socket_path();
     let listener = bind(&path)?;
     let _guard = SocketGuard(path.clone());
@@ -79,7 +80,7 @@ pub(crate) fn run(mut app: App) -> Result<(), String> {
         .map_err(|error| format!("headless socket: {error}"))?;
     app.resize(120, 36);
     eprintln!("ncm-tui headless: {}", path.display());
-    while !app.is_quit() {
+    while !app.is_quit() && !stop.load(std::sync::atomic::Ordering::Relaxed) {
         app.tick(Instant::now());
         loop {
             match listener.accept() {
@@ -555,5 +556,90 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(fs::read(&path).unwrap(), b"sentinel");
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn sigterm_stops_headless_and_cleans_up_mpv_and_socket() {
+        use crate::backend::player::{Audio, Mpv};
+        use std::process::Command;
+
+        if std::env::var_os("NCM_TUI_SIGTERM_CHILD").is_some() {
+            struct MpvBackend(Mpv);
+            impl Backend for MpvBackend {
+                fn call(&mut self, request: &Request) -> Result<Reply, Error> {
+                    match request {
+                        Request::Probe => {
+                            self.0.set_volume(50)?;
+                            Ok(Reply::Status(BackendStatus::Ready))
+                        }
+                        Request::State => Ok(Reply::State(Playback::default())),
+                        _ => Ok(Reply::Ack),
+                    }
+                }
+            }
+
+            let mut app = App::new(Box::new(MpvBackend(Mpv::new())), Keymap::default()).unwrap();
+            app.disable_daily_autoplay();
+            run(app).unwrap();
+            return;
+        }
+        if Command::new("mpv")
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_err()
+        {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("ncm-sigterm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("ncm.sock");
+        let exe = std::env::current_exe().unwrap();
+        let mut child = Command::new(exe)
+            .args([
+                "--exact",
+                "headless::tests::sigterm_stops_headless_and_cleans_up_mpv_and_socket",
+            ])
+            .env("NCM_TUI_SIGTERM_CHILD", "1")
+            .env("XDG_RUNTIME_DIR", &dir)
+            .env("NCM_TUI_SOCKET", &sock)
+            .env("NCM_TUI_MPV_AO", "null")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mpv_sock = dir.join("ncm-tui").join(format!("mpv-{}.sock", child.id()));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && (!sock.exists() || !mpv_sock.exists()) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(sock.exists(), "headless socket did not appear");
+        assert!(mpv_sock.exists(), "mpv socket did not appear");
+
+        let kill_status = Command::new("kill")
+            .args(["-TERM", &child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(kill_status.success());
+
+        let exit_deadline = Instant::now() + Duration::from_secs(5);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < exit_deadline, "child ignored SIGTERM");
+            thread::sleep(Duration::from_millis(20));
+        };
+        assert!(status.success(), "child exited with {status}");
+        assert!(!sock.exists(), "headless socket remained after SIGTERM");
+        assert!(!mpv_sock.exists(), "mpv socket remained after SIGTERM");
+        let pgrep = Command::new("pgrep")
+            .args(["-f", &mpv_sock.to_string_lossy()])
+            .status()
+            .unwrap();
+        assert!(!pgrep.success(), "mpv process remained after SIGTERM");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
