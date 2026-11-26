@@ -495,6 +495,25 @@ impl NcmApi {
             .cloned()
             .ok_or_else(|| Error::InvalidResponse(format!("No album found for {}", album.title)))
     }
+
+    fn load_album_tracks(&mut self, album: &Album) -> Result<Vec<Track>, Error> {
+        let album = self.resolve_album(album)?;
+        let body = self.api.album_tracks(&album.id)?;
+        let fallback_cover = json::album_cover(&body).or_else(|| album.cover.clone());
+        let mut tracks = json::tracks(&body)?;
+        for track in &mut tracks {
+            if track.cover.is_none() {
+                track.cover.clone_from(&fallback_cover);
+            }
+            if track.album_id.is_empty() {
+                track.album_id.clone_from(&album.id);
+            }
+            if track.album.is_empty() {
+                track.album.clone_from(&album.title);
+            }
+        }
+        Ok(tracks)
+    }
 }
 
 impl Backend for NcmApi {
@@ -563,8 +582,7 @@ impl Backend for NcmApi {
                 self.start_queue(tracks).map(|()| Reply::Ack)
             }
             StartAlbum(album) => {
-                let album = self.resolve_album(album)?;
-                let tracks = json::tracks(&self.api.album_tracks(&album.id)?)?;
+                let tracks = self.load_album_tracks(album)?;
                 self.start_queue(tracks).map(|()| Reply::Ack)
             }
             PlaylistTracks(list) => {
@@ -581,10 +599,7 @@ impl Backend for NcmApi {
                 self.loaded_at = Some(Instant::now());
                 Ok(Reply::Ack)
             }
-            AlbumTracks(album) => {
-                let album = self.resolve_album(album)?;
-                json::tracks(&self.api.album_tracks(&album.id)?).map(Reply::Tracks)
-            }
+            AlbumTracks(album) => self.load_album_tracks(album).map(Reply::Tracks),
             FavoriteAlbum(album) => {
                 let album = self.resolve_album(album)?;
                 self.api.subscribe_album(&album.id).map(|()| Reply::Ack)
@@ -824,6 +839,7 @@ mod tests {
     #[derive(Default)]
     struct FakeApi {
         songs: Vec<Track>,
+        album_cover: Option<String>,
         liked: Vec<String>,
         subscribed: Option<String>,
         anonymous: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -885,7 +901,14 @@ mod tests {
         }
 
         fn album_tracks(&mut self, _id: &str) -> Result<Value, Error> {
-            Ok(json!({"songs": self.songs.clone()}))
+            Ok(json!({
+                "album": {
+                    "id": "album-1",
+                    "name": "Album 1",
+                    "picUrl": self.album_cover,
+                },
+                "songs": self.songs.clone()
+            }))
         }
 
         fn lyrics(&mut self, _id: &str) -> Result<Value, Error> {
@@ -1216,5 +1239,39 @@ mod tests {
             classify_probe(Err(elapsed)),
             Err(Error::Timeout(_))
         ));
+    }
+
+    #[test]
+    fn album_tracks_and_start_album_inherit_top_level_album_cover() {
+        let api = FakeApi {
+            songs: vec![track("1", "one")],
+            album_cover: Some("https://example.test/album-cover.jpg".into()),
+            ..FakeApi::default()
+        };
+        let mut backend = NcmApi::with_parts(Box::new(api), Box::new(FakePlayer::default()));
+        let album = Album {
+            id: "album-1".into(),
+            title: "Album 1".into(),
+            ..Album::default()
+        };
+        let Reply::Tracks(tracks) = backend.call(&Request::AlbumTracks(album.clone())).unwrap()
+        else {
+            panic!("album tracks");
+        };
+        assert_eq!(
+            tracks[0].cover.as_deref(),
+            Some("https://example.test/album-cover.jpg")
+        );
+        assert_eq!(tracks[0].album_id, "album-1");
+        assert_eq!(tracks[0].album, "Album 1");
+
+        backend.call(&Request::StartAlbum(album)).unwrap();
+        let Reply::State(state) = backend.call(&Request::State).unwrap() else {
+            panic!("state");
+        };
+        assert_eq!(
+            state.track.and_then(|t| t.cover).as_deref(),
+            Some("https://example.test/album-cover.jpg")
+        );
     }
 }

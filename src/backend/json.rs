@@ -79,8 +79,34 @@ fn id(value: &Value, aliases: &[&str]) -> String {
     encrypted.or(plain).or(original).unwrap_or_default()
 }
 
-const COVER_KEYS: &[&str] = &["coverImgUrl", "picUrl", "coverUrl", "albumPicUrl", "cover"];
+const COVER_KEYS: &[&str] = &[
+    "coverImgUrl",
+    "picUrl",
+    "coverUrl",
+    "albumPicUrl",
+    "cover",
+    "blurPicUrl",
+];
 const DURATION_KEYS: &[&str] = &["duration", "durationSec", "durationSeconds"];
+
+fn cover_url(value: &Value) -> Option<String> {
+    let text = value.as_str()?.trim();
+    if text.starts_with("//") && text.len() > 2 {
+        return Some(format!("https:{text}"));
+    }
+    let http = text
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"));
+    let https = text
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"));
+    (http || https).then(|| text.to_owned())
+}
+
+fn cover_text(value: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .find_map(|key| field(value, &[*key]).and_then(cover_url))
+}
 
 fn duration(value: &Value) -> Option<f64> {
     if let Some(milliseconds) = field(value, &["durationMs", "dt"]).and_then(num) {
@@ -98,7 +124,9 @@ fn track(value: &Value) -> Option<Track> {
     if title.is_none() && id.is_empty() {
         return None;
     }
-    let album = field(value, &["album", "al"]);
+    let album = field(value, &["album"]);
+    let al = field(value, &["al"]);
+    let album_obj = album.or(al);
     let flag = |keys: &[&str]| field(value, keys).and_then(boolean);
     let trial = flag(&["freeTrailFlag", "freeTrialFlag"]) == Some(true);
     let no_level = text(value, &["plLevel"]).is_some_and(|s| {
@@ -118,14 +146,21 @@ fn track(value: &Value) -> Option<Track> {
             .and_then(artist)
             .unwrap_or_default(),
         album: text(value, &["albumName"])
-            .or_else(|| album.and_then(|a| scalar(a).or_else(|| text(a, &["name", "title"]))))
+            .or_else(|| album_obj.and_then(|a| scalar(a).or_else(|| text(a, &["name", "title"]))))
+            .or_else(|| al.and_then(|a| scalar(a).or_else(|| text(a, &["name", "title"]))))
             .unwrap_or_default(),
         album_id: album
             .map(|a| id_text(a, &["albumId"]))
             .filter(|id| !id.is_empty())
+            .or_else(|| {
+                al.map(|a| id_text(a, &["albumId"]))
+                    .filter(|id| !id.is_empty())
+            })
             .or_else(|| text(value, &["albumId"]))
             .unwrap_or_default(),
-        cover: text(value, COVER_KEYS).or_else(|| album.and_then(|a| text(a, COVER_KEYS))),
+        cover: cover_text(value, COVER_KEYS)
+            .or_else(|| album.and_then(|a| cover_text(a, COVER_KEYS)))
+            .or_else(|| al.and_then(|a| cover_text(a, COVER_KEYS))),
         duration: duration(value).unwrap_or_default(),
         playable,
     })
@@ -144,23 +179,41 @@ fn playlist(value: &Value) -> Option<Playlist> {
         title: text(value, &["title", "playlistName", "name"])
             .unwrap_or_else(|| "Favorites".to_owned()),
         id,
-        cover: text(value, COVER_KEYS),
+        cover: cover_text(value, COVER_KEYS),
     })
 }
 
 fn album(value: &Value) -> Option<Album> {
-    let id = id(value, &["albumId"]);
+    let source = value
+        .get("album")
+        .filter(|inner| inner.is_object() && object_field(value, &["id", "albumId"]).is_none())
+        .unwrap_or(value);
+    let id = id(source, &["albumId"]);
     if id.is_empty() {
         return None;
     }
     Some(Album {
-        title: text(value, &["title", "albumName", "name"]).unwrap_or_else(|| "Album".to_owned()),
+        title: text(source, &["title", "albumName", "name"]).unwrap_or_else(|| "Album".to_owned()),
         id,
-        artist: field(value, &["artists", "artist", "ar", "artistName"])
+        artist: field(source, &["artists", "artist", "ar", "artistName"])
             .and_then(artist)
+            .or_else(|| field(value, &["artists", "artist", "ar", "artistName"]).and_then(artist))
             .unwrap_or_default(),
-        cover: text(value, COVER_KEYS),
+        cover: cover_text(source, COVER_KEYS)
+            .or_else(|| value.get("album").and_then(|a| cover_text(a, COVER_KEYS))),
     })
+}
+
+pub(super) fn album_cover(value: &Value) -> Option<String> {
+    value
+        .get("album")
+        .and_then(|a| cover_text(a, COVER_KEYS))
+        .or_else(|| {
+            ["data", "result"]
+                .iter()
+                .find_map(|key| value.get(*key).and_then(album_cover))
+        })
+        .or_else(|| cover_text(value, COVER_KEYS))
 }
 
 fn find_items<'a>(value: &'a Value, keys: &[&str], direct_array: bool) -> Option<&'a [Value]> {
@@ -361,5 +414,70 @@ mod tests {
             "songs": [{"originalId": "999", "name": "Fallback"}]
         });
         assert_eq!(tracks(&fallback).unwrap()[0].id, "999");
+    }
+
+    #[test]
+    fn extracts_album_and_track_covers_across_fallbacks_and_rejects_empty_urls() {
+        let albums_payload = serde_json::json!({
+            "data": [
+                {
+                    "id": 10,
+                    "name": "Blur Only",
+                    "picUrl": "",
+                    "blurPicUrl": "https://example.test/blur.jpg"
+                },
+                {
+                    "album": {
+                        "id": 11,
+                        "name": "Wrapped",
+                        "picUrl": "//example.test/wrapped.jpg"
+                    },
+                    "artist": {"name": "Artist"}
+                },
+                {
+                    "id": 12,
+                    "name": "Invalid Numeric",
+                    "picUrl": 0,
+                    "cover": "none"
+                }
+            ]
+        });
+        let parsed = albums(&albums_payload["data"]).unwrap();
+        assert_eq!(
+            parsed[0].cover.as_deref(),
+            Some("https://example.test/blur.jpg")
+        );
+        assert_eq!(
+            parsed[1].cover.as_deref(),
+            Some("https://example.test/wrapped.jpg")
+        );
+        assert_eq!(parsed[1].artist, "Artist");
+        assert_eq!(parsed[2].cover, None);
+
+        let album_response = serde_json::json!({
+            "album": {
+                "id": 20,
+                "name": "Album 20",
+                "picUrl": "http://example.test/top-album.jpg"
+            },
+            "songs": [
+                {
+                    "id": 200,
+                    "name": "Track A",
+                    "album": "Album 20",
+                    "al": {"id": 20, "name": "Album 20", "picUrl": "https://example.test/al.jpg"}
+                }
+            ]
+        });
+        assert_eq!(
+            album_cover(&album_response).as_deref(),
+            Some("http://example.test/top-album.jpg")
+        );
+        let parsed_tracks = tracks(&album_response).unwrap();
+        assert_eq!(
+            parsed_tracks[0].cover.as_deref(),
+            Some("https://example.test/al.jpg")
+        );
+        assert_eq!(parsed_tracks[0].album_id, "20");
     }
 }

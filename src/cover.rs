@@ -11,8 +11,8 @@ use reqwest::Url;
 use reqwest::blocking::Client;
 use reqwest::redirect::Policy;
 
-const MAX_BODY: u64 = 5 * 1024 * 1024;
-const MAX_DIMENSION: u32 = 2048;
+const MAX_BODY: u64 = 8 * 1024 * 1024;
+const MAX_DIMENSION: u32 = 4096;
 const ART_IMAGE: u32 = 512;
 const ART_SIZE: u32 = 64;
 const TIMEOUT: Duration = Duration::from_secs(8);
@@ -100,12 +100,12 @@ pub fn fetch(url: &str) -> Result<Art, Box<dyn Error + Send + Sync>> {
         .send()?
         .error_for_status()?;
     if response.content_length().is_some_and(|len| len > MAX_BODY) {
-        return Err(io::Error::other("cover response exceeds 5 MiB").into());
+        return Err(io::Error::other("cover response exceeds 8 MiB").into());
     }
     let mut bytes = Vec::new();
     response.take(MAX_BODY + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_BODY {
-        return Err(io::Error::other("cover response exceeds 5 MiB").into());
+        return Err(io::Error::other("cover response exceeds 8 MiB").into());
     }
     decode(&bytes)
 }
@@ -115,11 +115,15 @@ fn decode(bytes: &[u8]) -> Result<Art, Box<dyn Error + Send + Sync>> {
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_DIMENSION);
     limits.max_image_height = Some(MAX_DIMENSION);
-    limits.max_alloc = Some(40 * 1024 * 1024);
+    limits.max_alloc = Some(96 * 1024 * 1024);
     reader.limits(limits);
-    let image = reader
-        .decode()?
-        .resize_to_fill(ART_IMAGE, ART_IMAGE, FilterType::Lanczos3);
+    let mut image = reader.decode()?;
+    let (width, height) = (image.width(), image.height());
+    if width != height {
+        let side = width.min(height);
+        image = image.crop_imm((width - side) / 2, (height - side) / 2, side, side);
+    }
+    let image = image.resize_to_fill(ART_IMAGE, ART_IMAGE, FilterType::Lanczos3);
     let thumbnail = image
         .resize_to_fill(ART_SIZE, ART_SIZE, FilterType::Triangle)
         .to_rgb8();
@@ -128,6 +132,17 @@ fn decode(bytes: &[u8]) -> Result<Art, Box<dyn Error + Send + Sync>> {
         thumbnail,
         rendered: Mutex::new(None),
     })
+}
+
+#[cfg(test)]
+pub(crate) fn test_art(rgb: [u8; 3]) -> Art {
+    let image = DynamicImage::ImageRgb8(RgbImage::from_pixel(ART_SIZE, ART_SIZE, image::Rgb(rgb)));
+    let thumbnail = image.to_rgb8();
+    Art {
+        image,
+        thumbnail,
+        rendered: Mutex::new(None),
+    }
 }
 
 #[cfg(test)]
@@ -152,6 +167,7 @@ mod tests {
     fn decodes_thumbnail_and_rejects_invalid_or_oversized_input() {
         let art = decode(&png(2)).unwrap();
         assert_eq!(art.sample(25, 25, 26, 26), [200, 100, 50]);
+        assert!(decode(&png(3000)).is_ok());
         assert!(decode(&png(MAX_DIMENSION + 1)).is_err());
         assert!(decode(b"not an image").is_err());
     }

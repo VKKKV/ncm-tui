@@ -34,6 +34,7 @@ pub struct View<'a> {
     pub buffering: bool,
     pub playlist_title: Option<&'a str>,
     pub playlist_label: &'a str,
+    pub album_title: Option<&'a str>,
     pub lists_title: Option<&'a str>,
     pub lists_hint: Option<&'a str>,
     pub album_art: Option<&'a Art>,
@@ -55,7 +56,11 @@ pub struct Row {
 }
 
 const WIDE: u16 = 100;
+// Keep at least 42 center columns alongside the 22-column rail and 20-column compact cover.
+const COMPACT: u16 = 86;
 const HORIZONTAL: u16 = 80;
+const WIDE_COVER: u16 = 34;
+const COMPACT_COVER: u16 = 20;
 const NOW_HEADER: u16 = 7;
 const LIST_HEADER: u16 = NOW_HEADER;
 const INLINE_COVER: u16 = 12;
@@ -79,10 +84,17 @@ impl Screen {
         } else {
             take_cols(body, 22)
         };
-        let cover_width = if area.width >= WIDE { 34 } else { 0 };
-        let (main, covers) = take_cols(main, main.width - cover_width);
-        let (_, main) = take_cols(main, u16::from(main.width >= 10));
-        let (center, _) = take_cols(main, main.width - u16::from(main.width >= 10));
+        let cover_width = if area.width >= WIDE {
+            WIDE_COVER
+        } else if area.width >= COMPACT {
+            COMPACT_COVER
+        } else {
+            0
+        };
+        let (main, covers) = take_cols(main, main.width.saturating_sub(cover_width));
+        let pad = u16::from(main.width >= 10);
+        let (_, main) = take_cols(main, pad);
+        let (center, _) = take_cols(main, main.width.saturating_sub(pad));
         Self {
             top,
             rule,
@@ -111,7 +123,7 @@ fn center_sections(area: Rect, inline_cover: bool, list: bool) -> (Rect, Rect, u
     } else {
         0
     };
-    let height = area.height - cover;
+    let height = area.height.saturating_sub(cover);
     let header = if list {
         LIST_HEADER.min(height)
     } else {
@@ -127,7 +139,7 @@ pub fn page_size(height: u16, width: u16) -> usize {
         return 0;
     }
     let screen = Screen::new(Rect::new(0, 0, width, height));
-    let (_, body, _) = center_sections(screen.center, width < WIDE, true);
+    let (_, body, _) = center_sections(screen.center, screen.covers.is_empty(), true);
     usize::from(body.height.saturating_sub(1))
 }
 
@@ -165,7 +177,7 @@ pub fn draw(frame: &mut Frame, view: &View<'_>) {
     }
     frame.render_widget(rule, screen.rule);
     tabs::draw(frame, screen.rail, view, area.width < HORIZONTAL);
-    cover::sidebar(frame, screen.covers, view);
+    cover::sidebar(frame, screen.covers, area.width >= WIDE, view);
     status::bottom(frame, screen.bottom, view);
 
     if view.show_setup || (view.tab != 5 && matches!(view.status, BackendStatus::Setup(_))) {
@@ -175,7 +187,11 @@ pub fn draw(frame: &mut Frame, view: &View<'_>) {
     let (context, content, cover_height) = if view.tab == 5 {
         screen.help_sections()
     } else {
-        center_sections(screen.center, area.width < WIDE, matches!(view.tab, 1..=4))
+        center_sections(
+            screen.center,
+            screen.covers.is_empty(),
+            matches!(view.tab, 1..=4),
+        )
     };
     now::header(frame, context, view, cover_height);
     match view.tab {

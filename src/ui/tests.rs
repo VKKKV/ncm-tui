@@ -30,6 +30,7 @@ fn view(playback: &Playback) -> View<'_> {
         buffering: false,
         playlist_title: None,
         playlist_label: "PLAYLIST",
+        album_title: None,
         lists_title: None,
         lists_hint: None,
         album_art: None,
@@ -86,11 +87,21 @@ fn wide_frame_shows_playback_and_repeatable_truecolor_covers() {
     view.lyrics = &lyrics;
     view.playlist_title = Some("Favorites");
     view.pending = true;
+    // Without fetched playlist art, PLAYLIST panel is hidden and ALBUM expands.
+    let without_playlist_art = snapshot(120, 36, &view);
+    assert!(line(&without_playlist_art, 2, 86, 34).starts_with("ALBUM"));
+    assert!(!(0..36).any(|y| line(&without_playlist_art, y, 86, 34).contains("PLAYLIST")));
+    assert_eq!(without_playlist_art[(87, 4)].symbol(), "▀");
+    assert_eq!(without_playlist_art[(87, 19)].symbol(), "▀");
+    assert_eq!(without_playlist_art[(86, 20)].symbol(), "└");
+
+    let playlist_art = crate::cover::test_art([40, 120, 200]);
+    view.playlist_art = Some(&playlist_art);
     let screen = snapshot(120, 36, &view);
     assert!(line(&screen, 0, 0, 120).starts_with("ncm-api"));
     assert!(!line(&screen, 0, 0, 120).contains("KEYS"));
-    assert!(line(&screen, 2, 0, 22).contains("now"));
-    assert!(!line(&screen, 2, 0, 22).contains("─"));
+    assert!(line(&screen, 15, 0, 22).contains("now"));
+    assert!(!line(&screen, 15, 0, 22).contains("─"));
     assert!(line(&screen, 2, 22, 64).contains("NOW PLAYING"));
     assert!(line(&screen, 3, 22, 64).contains("♥"));
     assert!(line(&screen, 3, 22, 64).contains("晴"));
@@ -132,13 +143,16 @@ fn list_paging_matches_rendered_rows_and_preserves_query_on_error() {
             current: i == 38,
         })
         .collect();
+    let playlist_art = crate::cover::test_art([10, 20, 30]);
     let mut view = view(&playback);
     view.tab = 1;
     view.rows = &rows;
     view.selected = 39;
     view.query = "jay";
     view.notice = Some("Search timed out");
-    for (width, height) in [(120, 36), (80, 24), (79, 24)] {
+    view.playlist_title = Some("Mix");
+    view.playlist_art = Some(&playlist_art);
+    for (width, height) in [(120, 36), (90, 24), (80, 24), (79, 24)] {
         let screen = snapshot(width, height, &view);
         let text: Vec<_> = (0..height).map(|y| line(&screen, y, 0, width)).collect();
         assert_eq!(
@@ -149,9 +163,8 @@ fn list_paging_matches_rendered_rows_and_preserves_query_on_error() {
         assert!(text.iter().any(|l| l.contains("SEARCH  / jay")));
         assert!(text.iter().any(|l| l.contains("Search timed out")));
         assert_eq!(text.iter().any(|l| l.contains("PLAYLIST")), width >= 100);
-        if width < 100 {
-            assert!(!text.iter().any(|l| l.contains('▀')));
-        }
+        assert_eq!(text.iter().any(|l| l.contains("ALBUM")), width >= 86);
+        assert_eq!(text.iter().any(|l| l.contains('▀')), width >= 86);
     }
 }
 
@@ -177,9 +190,13 @@ fn navigation_tabs_show_saved_playlists_and_albums() {
     let playback = Playback::default();
     let view = view(&playback);
     let screen = snapshot(120, 36, &view);
-    assert!(line(&screen, 5, 0, 22).contains("playlists"));
-    assert!(line(&screen, 6, 0, 22).contains("albums"));
-    assert!(line(&screen, 7, 0, 22).contains("?"));
+    // Six tabs are centered in the 33-row rail: 13 blank rows above and below.
+    assert!(line(&screen, 15, 0, 22).contains("now"));
+    assert!(!(0..15).any(|y| line(&screen, y, 0, 22).contains("now")));
+    assert!(line(&screen, 18, 0, 22).contains("playlists"));
+    assert!(line(&screen, 19, 0, 22).contains("albums"));
+    assert!(line(&screen, 20, 0, 22).contains("?"));
+    assert!(!(21..35).any(|y| line(&screen, y, 0, 22).contains("?")));
 }
 
 #[test]
@@ -199,8 +216,8 @@ fn rail_and_main_focus_are_visually_distinct() {
     view.rail_selection = 1;
 
     let rail = snapshot(120, 36, &view);
-    assert!(line(&rail, 3, 0, 22).contains("▌"));
-    assert_eq!(rail[(1, 3)].bg, Color::Rgb(255, 62, 62));
+    assert!(line(&rail, 16, 0, 22).contains("▌"));
+    assert_eq!(rail[(1, 16)].bg, Color::Rgb(255, 62, 62));
     assert!(line(&rail, 35, 0, 120).contains("FOCUS rail"));
 
     view.rail_focused = false;
@@ -434,4 +451,99 @@ fn transient_backend_error_keeps_the_active_tab_visible() {
     view.show_setup = true;
     let screen = snapshot(120, 36, &view);
     assert!(line(&screen, 2, 23, 62).starts_with("NCM-API SETUP"));
+}
+
+#[test]
+fn responsive_compact_album_priority_and_tiny_terminals() {
+    let playback = Playback {
+        track: Some(Track {
+            title: "Song".into(),
+            artist: "Artist".into(),
+            duration: 180.0,
+            playable: true,
+            ..Track::default()
+        }),
+        playing: true,
+        ..Playback::default()
+    };
+    let playlist_art = crate::cover::test_art([12, 34, 56]);
+    let mut view = view(&playback);
+    view.playlist_title = Some("Favorites");
+    view.playlist_art = Some(&playlist_art);
+
+    // Compact threshold (86..100): ALBUM takes right-hand priority; PLAYLIST & center inline cover stay hidden.
+    for width in [86, 99] {
+        let screen = snapshot(width, 28, &view);
+        let right_x = width - 20;
+        assert!(line(&screen, 2, right_x, 20).starts_with("ALBUM"));
+        assert!(!(0..28).any(|y| line(&screen, y, 0, width).contains("PLAYLIST")));
+        assert!(
+            !(0..28).any(|y| line(&screen, y, 22, right_x - 22).contains('▀')),
+            "compact width {width} must not render duplicate inline cover"
+        );
+    }
+
+    // Below COMPACT (85): right cover area disappears and inline cover appears in center on Now tab.
+    let screen_85 = snapshot(85, 28, &view);
+    assert!(!(0..28).any(|y| line(&screen_85, y, 0, 85).contains("ALBUM")));
+    assert!((0..28).any(|y| line(&screen_85, y, 23, 60).contains('▀')));
+
+    // Tiny terminals must never panic, underflow, or draw orphan cover headings without boxes.
+    for (width, height) in [(86, 5), (100, 8), (100, 5), (22, 4), (8, 4)] {
+        for tab in 0..6 {
+            view.tab = tab;
+            let screen = snapshot(width, height, &view);
+            if height < 7 {
+                assert!(!(0..height).any(|y| line(&screen, y, 0, width).contains("ALBUM")));
+            }
+            if height <= 8 {
+                assert!(!(0..height).any(|y| line(&screen, y, 0, width).contains("PLAYLIST")));
+            }
+        }
+    }
+}
+
+#[test]
+fn conditional_playlist_panel_and_playlists_playing_markers() {
+    let playback = Playback::default();
+    let art = crate::cover::test_art([200, 100, 50]);
+    let mut view = view(&playback);
+    view.tab = 3;
+    let rows = vec![
+        Row {
+            title: "Daily Track".into(),
+            detail: "Artist · Album".into(),
+            duration: Some(200.0),
+            playable: true,
+            current: true,
+        },
+        Row {
+            title: "Saved Playlist".into(),
+            detail: "Saved playlist · sequential".into(),
+            duration: None,
+            playable: true,
+            current: true,
+        },
+    ];
+    view.rows = &rows;
+    view.selected = 1;
+
+    // Title without art -> PLAYLIST hidden.
+    view.playlist_title = Some("Saved Playlist");
+    view.playlist_art = None;
+    let no_art = snapshot(120, 36, &view);
+    assert!(!(0..36).any(|y| line(&no_art, y, 86, 34).contains("PLAYLIST")));
+    assert!(line(&no_art, 10, 23, 62).contains("▶ Daily Track"));
+    assert!(line(&no_art, 11, 23, 62).contains("▌▶ Saved Playlist"));
+
+    // Art without title -> PLAYLIST hidden.
+    view.playlist_title = None;
+    view.playlist_art = Some(&art);
+    let no_title = snapshot(120, 36, &view);
+    assert!(!(0..36).any(|y| line(&no_title, y, 86, 34).contains("PLAYLIST")));
+
+    // Both title and art at wide width -> PLAYLIST shown.
+    view.playlist_title = Some("Saved Playlist");
+    let both = snapshot(120, 36, &view);
+    assert!(line(&both, 19, 86, 34).starts_with("PLAYLIST"));
 }

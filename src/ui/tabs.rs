@@ -10,6 +10,11 @@ const TABS: [&str; 6] = ["now", "search", "queue", "playlists", "albums", "help"
 
 pub(super) fn draw(frame: &mut Frame, area: Rect, view: &View<'_>, horizontal: bool) {
     let mut spans = Vec::new();
+    let offset = if horizontal {
+        0
+    } else {
+        area.height.saturating_sub(TABS.len() as u16) / 2
+    };
     for (index, label) in TABS.into_iter().enumerate() {
         let active = view.tab == index;
         let focused = view.rail_focused && view.rail_selection == index;
@@ -47,7 +52,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, view: &View<'_>, horizontal: b
                     Span::styled(format!("{number}  "), number_style),
                     Span::styled(format!("{label:>13}"), style),
                 ]),
-                row(area, index as u16),
+                row(area, offset + index as u16),
             );
         }
     }

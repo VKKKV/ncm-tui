@@ -29,7 +29,8 @@ pub(super) fn picture(
     seed: &str,
     picker: Option<&Picker>,
 ) {
-    let height = area.height.min(15);
+    let max_height = (area.width / 2).saturating_add(1).min(18);
+    let height = area.height.min(max_height);
     let width = area.width.min(2 * height.saturating_sub(1));
     if width < 3 || height < 3 {
         return;
@@ -68,31 +69,48 @@ pub(super) fn picture(
     }
 }
 
-pub(super) fn sidebar(frame: &mut Frame, area: Rect, view: &super::View<'_>) {
-    let album_height = area.height.saturating_sub(1) / 2;
-    let (album, rest) = take_rows(area, album_height);
-    let (_, playlist) = take_rows(rest, 1);
-    let title = view
-        .playback
-        .track
-        .as_ref()
-        .map_or("Nothing playing", |track| track.title.as_str());
-    panel(
-        frame,
-        album,
-        "ALBUM",
-        view.album_art,
-        title,
-        view.image_picker,
-    );
-    panel(
-        frame,
-        playlist,
-        view.playlist_label,
-        view.playlist_art,
-        view.playlist_title.unwrap_or("Playlist"),
-        view.image_picker,
-    );
+pub(super) fn sidebar(frame: &mut Frame, area: Rect, wide: bool, view: &super::View<'_>) {
+    if area.width < 3 || area.height < 4 {
+        return;
+    }
+    let title = view.album_title.unwrap_or_else(|| {
+        view.playback
+            .track
+            .as_ref()
+            .map_or("Nothing playing", |track| track.title.as_str())
+    });
+    let show_playlist =
+        wide && view.playlist_title.is_some() && view.playlist_art.is_some() && area.height >= 9;
+    if show_playlist {
+        let album_height = area.height.saturating_sub(1) / 2;
+        let (album, rest) = take_rows(area, album_height);
+        let (_, playlist) = take_rows(rest, 1);
+        panel(
+            frame,
+            album,
+            "ALBUM",
+            view.album_art,
+            title,
+            view.image_picker,
+        );
+        panel(
+            frame,
+            playlist,
+            view.playlist_label,
+            view.playlist_art,
+            view.playlist_title.unwrap_or("Playlist"),
+            view.image_picker,
+        );
+    } else {
+        panel(
+            frame,
+            area,
+            "ALBUM",
+            view.album_art,
+            title,
+            view.image_picker,
+        );
+    }
 }
 
 fn procedural(seed: u32, x: u32, y: u32) -> [u8; 3] {

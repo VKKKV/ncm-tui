@@ -10,7 +10,7 @@ pub struct Track {
     pub playable: bool,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Playlist {
     pub id: String,
     pub title: String,
