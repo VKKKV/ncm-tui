@@ -329,3 +329,5 @@ cargo build --release
 子进程清理和封面解码。项目只保留运行所需的 Rust 源码与 Cargo 文件。
 
 当前边界：不实现音频解码/输出，不做 Web UI、Electron、MPRIS，也不封装官方 KYC/CLI 工具；开发与测试不写真实 `$HOME`；非官方接口变化时可能需要调整适配层。
+
+安全边界：本 crate 使用 `#![forbid(unsafe_code)]`，生产代码没有 `unsafe`，也没有把 `unwrap`/`expect` 留在运行路径；依赖树（`std`、`tokio`、`ratatui`、`reqwest` 等）自身可能包含 `unsafe`，那部分不由本 crate 控制。

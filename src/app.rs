@@ -147,7 +147,7 @@ impl ArtSlot {
             let mut cache: VecDeque<(String, Option<Arc<Art>>)> = VecDeque::new();
             while let Ok(url) = requests.recv() {
                 let result = if let Some(i) = cache.iter().position(|entry| entry.0 == url) {
-                    cache.remove(i).expect("position is in cache").1
+                    cache.remove(i).and_then(|entry| entry.1)
                 } else {
                     cover::fetch(&url).ok().map(Arc::new)
                 };
