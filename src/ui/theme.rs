@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 
 pub(super) const BG: Color = Color::Rgb(6, 6, 6);
 pub(super) const ACCENT: Color = Color::Rgb(255, 62, 62);
@@ -43,4 +43,84 @@ pub(super) fn time_fixed(seconds: f64, width: usize) -> String {
 
 pub(super) fn rule(width: u16) -> Line<'static> {
     Line::styled("─".repeat(usize::from(width)), RULE)
+}
+
+pub(super) fn wrap_text(raw: &str, width: u16) -> Vec<String> {
+    let width = usize::from(width);
+    if width == 0 {
+        return Vec::new();
+    }
+    let clean = clean(raw);
+    if clean.is_empty() {
+        return vec![String::new()];
+    }
+    if Span::raw(clean.as_ref()).width() <= width {
+        return vec![clean.into_owned()];
+    }
+    let line = Line::raw(clean.as_ref());
+    let graphemes: Vec<(&str, usize, bool)> = line
+        .styled_graphemes(Style::default())
+        .filter_map(|grapheme| {
+            let sym_width = Span::raw(grapheme.symbol).width();
+            (sym_width <= width).then_some((
+                grapheme.symbol,
+                sym_width,
+                grapheme.symbol.chars().all(char::is_whitespace),
+            ))
+        })
+        .collect();
+    if graphemes.is_empty() {
+        return vec![String::new()];
+    }
+    let mut rows = Vec::new();
+    let mut start = 0;
+    while start < graphemes.len() {
+        let mut end = start;
+        let mut cells = 0;
+        while end < graphemes.len() {
+            let sym_width = graphemes[end].1;
+            if cells + sym_width > width {
+                break;
+            }
+            cells += sym_width;
+            end += 1;
+        }
+        if end == start {
+            end = start + 1;
+        }
+        if end == graphemes.len() {
+            let text: String = graphemes[start..end].iter().map(|(s, _, _)| *s).collect();
+            rows.push(text.trim_end().to_owned());
+            break;
+        }
+        let break_ws = if graphemes[end].2 {
+            Some(end)
+        } else {
+            (start..end).rev().find(|&i| graphemes[i].2)
+        };
+        let (slice_end, next_start) = if let Some(ws) = break_ws {
+            let mut slice_end = ws;
+            while slice_end > start && graphemes[slice_end - 1].2 {
+                slice_end -= 1;
+            }
+            let mut next = ws + 1;
+            while next < graphemes.len() && graphemes[next].2 {
+                next += 1;
+            }
+            if slice_end > start {
+                (slice_end, next)
+            } else {
+                (end, end)
+            }
+        } else {
+            (end, end)
+        };
+        let text: String = graphemes[start..slice_end]
+            .iter()
+            .map(|(s, _, _)| *s)
+            .collect();
+        rows.push(text);
+        start = next_start.max(start + 1);
+    }
+    rows
 }

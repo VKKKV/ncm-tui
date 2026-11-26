@@ -3,7 +3,7 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
-use super::theme::{BOLD, MUTED, RED, RULE, TEXT, clean, rule, time_fixed};
+use super::theme::{BOLD, MUTED, RED, RULE, TEXT, clean, rule, time_fixed, wrap_text};
 use super::{View, cover, lists, row, take_rows};
 use crate::model::BackendStatus;
 
@@ -102,6 +102,9 @@ fn progress(frame: &mut Frame, area: Rect, elapsed: f64, duration: f64) {
 }
 
 pub(super) fn body(frame: &mut Frame, content: Rect, view: &View<'_>) {
+    if content.is_empty() {
+        return;
+    }
     if view.playback.track.is_none() {
         frame.render_widget(Line::styled("LAST KNOWN QUEUE", MUTED), row(content, 0));
         let (_, queue) = take_rows(content, 1);
@@ -116,11 +119,19 @@ pub(super) fn body(frame: &mut Frame, content: Rect, view: &View<'_>) {
         .lyrics
         .partition_point(|lyric| lyric.at <= view.elapsed);
     let first = next.saturating_sub(1);
-    for (offset, lyric) in view.lyrics.iter().skip(first).take(2).enumerate() {
+    let max_rows = usize::from(content.height);
+    let mut y = 0usize;
+    for (offset, lyric) in view.lyrics.iter().skip(first).enumerate() {
+        if y >= max_rows {
+            break;
+        }
         let style = if offset == 0 && next > 0 { BOLD } else { MUTED };
-        frame.render_widget(
-            Line::styled(clean(&lyric.text), style),
-            row(content, offset as u16),
-        );
+        for line in wrap_text(&lyric.text, content.width) {
+            if y >= max_rows {
+                break;
+            }
+            frame.render_widget(Line::styled(line, style), row(content, y as u16));
+            y += 1;
+        }
     }
 }
