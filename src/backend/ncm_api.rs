@@ -382,14 +382,25 @@ impl NcmApi {
             .into_iter()
             .filter(|track| track.playable && !track.id.is_empty())
             .collect();
-        let Some(first) = queue.first() else {
+        if queue.is_empty() {
             return Err(Error::InvalidResponse("No playable tracks".into()));
-        };
-        self.load_track(first)?;
-        self.queue = queue;
-        self.index = Some(0);
-        self.loaded_at = Some(Instant::now());
-        Ok(())
+        }
+        let mut last_error = None;
+        for (index, track) in queue.iter().enumerate() {
+            match self.load_track(track) {
+                Ok(()) => {
+                    self.queue = queue;
+                    self.index = Some(index);
+                    self.loaded_at = Some(Instant::now());
+                    return Ok(());
+                }
+                Err(error @ (Error::InvalidRequest(_) | Error::InvalidResponse(_))) => {
+                    last_error = Some(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(last_error.unwrap_or_else(|| Error::InvalidResponse("No playable tracks".into())))
     }
 
     fn next_index(&self) -> Option<usize> {
