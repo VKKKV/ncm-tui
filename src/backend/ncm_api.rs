@@ -299,12 +299,14 @@ impl MusicApi for LiveApi {
         )
         .map(|_| ())
     }
-    fn set_liked(&mut self, uid: &str, id: &str, liked: bool) -> Result<(), Error> {
+    fn set_liked(&mut self, _uid: &str, id: &str, liked: bool) -> Result<(), Error> {
+        // `/api/song/like` (the SDK's `song_like`) is rejected by the live
+        // service with "后端没有这个功能" when sent as weapi. The red-heart
+        // endpoint used by the working clients is the older `/api/radio/like`.
         let query = Query::new()
-            .param("uid", uid)
             .param("id", id)
             .param("like", if liked { "true" } else { "false" });
-        self.call(self.client.song_like(&query)).map(|_| ())
+        self.call(self.client.like(&query)).map(|_| ())
     }
 }
 
