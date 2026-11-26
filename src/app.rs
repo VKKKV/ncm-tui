@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     io,
     sync::{Arc, mpsc},
     thread,
@@ -17,7 +17,7 @@ use crate::{
     input::{Action, Input},
     keymap::Keymap,
     model::{Album, BackendStatus, Lyric, Playback, Playlist, Track},
-    ui::{self, Row, View},
+    ui::{self, FocusedTrack, Row, TrackOverlay, View},
 };
 
 const POLL: Duration = Duration::from_millis(1750);
@@ -95,6 +95,11 @@ struct AlbumView {
     loading: bool,
     error: Option<String>,
     generation: u64,
+}
+
+struct InfoOverlay {
+    track: Track,
+    source: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -245,6 +250,9 @@ pub struct App {
     message: Option<String>,
     last_error: Option<String>,
     known_songs: HashMap<String, Track>,
+    liked_ids: HashSet<String>,
+    liked_loaded: bool,
+    info_overlay: Option<InfoOverlay>,
     last_played: Option<Track>,
     album: ArtSlot,
     playlist: ArtSlot,
@@ -341,6 +349,9 @@ impl App {
             message: None,
             last_error: None,
             known_songs: HashMap::new(),
+            liked_ids: HashSet::new(),
+            liked_loaded: false,
+            info_overlay: None,
             last_played: None,
             album: ArtSlot::new()?,
             playlist: ArtSlot::new()?,
@@ -425,7 +436,48 @@ impl App {
             show_setup: self.setup,
             vim_keymap: self.input.help(),
             help_offset: self.help_offset,
+            focused_track: self.focused_track_view(),
+            track_overlay: self.track_overlay_view(),
         }
+    }
+
+    fn focused_track_view(&self) -> Option<FocusedTrack<'_>> {
+        if !matches!(self.tab, SEARCH | QUEUE | PLAYLISTS | ALBUMS) {
+            return None;
+        }
+        let track = self.selected_track()?;
+        Some(FocusedTrack {
+            title: &track.title,
+            artist: &track.artist,
+            album: &track.album,
+            duration: track.duration,
+            playable: track.playable,
+            liked: self.track_liked_state(track),
+        })
+    }
+
+    fn track_overlay_view(&self) -> Option<TrackOverlay<'_>> {
+        let overlay = self.info_overlay.as_ref()?;
+        let cover_url = self.resolve_track_cover(&overlay.track);
+        let art = cover_url.as_deref().and_then(|url| {
+            if self.album.url.as_deref() == Some(url) {
+                self.album.art.as_deref()
+            } else if self.playlist.url.as_deref() == Some(url) {
+                self.playlist.art.as_deref()
+            } else {
+                None
+            }
+        });
+        Some(TrackOverlay {
+            title: &overlay.track.title,
+            artist: &overlay.track.artist,
+            album: &overlay.track.album,
+            duration: overlay.track.duration,
+            playable: overlay.track.playable,
+            liked: self.track_liked_state(&overlay.track),
+            source: &overlay.source,
+            art,
+        })
     }
 
     fn position(&self, now: Instant) -> f64 {
@@ -622,6 +674,9 @@ impl App {
         self.album_view = None;
         self.playlists.clear();
         self.known_songs.clear();
+        self.liked_ids.clear();
+        self.liked_loaded = false;
+        self.info_overlay = None;
         self.last_played = None;
         self.cancel_flow();
         self.playlist_source = None;
@@ -722,6 +777,7 @@ impl App {
             }
             Request::Probe
             | Request::State
+            | Request::LikedIds
             | Request::Search(_)
             | Request::SearchPlaylist(_)
             | Request::Queue
@@ -802,6 +858,7 @@ impl App {
                     self.setup = false;
                     self.refresh_state();
                     self.enqueue(Queue, 0);
+                    self.enqueue(LikedIds, 0);
                     if matches!(self.tab, PLAYLISTS | ALBUMS) {
                         self.load_lists();
                     }
@@ -1087,19 +1144,47 @@ impl App {
                 self.enqueue(Queue, 0);
             }
             (Like(id, liked), Ok(Reply::Ack)) => {
-                if self
-                    .playback
-                    .track
-                    .as_ref()
-                    .is_some_and(|track| track.like_id() == id)
-                {
-                    self.playback.liked = Some(liked);
+                if !self.has_pending_like(&id) {
+                    self.apply_liked_id(&id, liked);
+                    if self
+                        .playback
+                        .track
+                        .as_ref()
+                        .is_some_and(|track| track.like_id() == id)
+                    {
+                        self.playback.liked = Some(liked);
+                    }
+                    self.update_rows();
                 }
                 self.message = Some(if liked {
                     "Added to liked songs".into()
                 } else {
                     "Removed from liked songs".into()
                 });
+            }
+            (LikedIds, Ok(Reply::LikedIds(Some(ids)))) => {
+                self.liked_ids = ids;
+                self.liked_loaded = true;
+                for job in &self.jobs {
+                    if let Request::Like(id, liked) = &job.request {
+                        if *liked {
+                            self.liked_ids.insert(id.clone());
+                        } else {
+                            self.liked_ids.remove(id);
+                        }
+                    }
+                }
+                if let Some(track) = self.playback.track.as_ref()
+                    && !track.like_id().is_empty()
+                {
+                    self.playback.liked = Some(self.liked_ids.contains(track.like_id()));
+                }
+                self.update_rows();
+            }
+            (LikedIds, Ok(Reply::LikedIds(None))) => {
+                self.liked_ids.clear();
+                self.liked_loaded = false;
+                self.update_rows();
             }
             (StartAlbum(_), Ok(Reply::Ack)) => {
                 self.message = Some("Album started in sequential mode".into());
@@ -1140,9 +1225,22 @@ impl App {
                 self.refresh_state();
                 self.enqueue(Queue, 0);
             }
-            (ToggleLike(_), Ok(Reply::Ack)) => {
-                self.refresh_state();
-                self.message = Some("Like updated".into());
+            (ToggleLike(_), Ok(Reply::Liked(id, liked))) => {
+                self.apply_liked_id(&id, liked);
+                if self
+                    .playback
+                    .track
+                    .as_ref()
+                    .is_some_and(|track| track.like_id() == id)
+                {
+                    self.playback.liked = Some(liked);
+                }
+                self.update_rows();
+                self.message = Some(if liked {
+                    "Added to liked songs".into()
+                } else {
+                    "Removed from liked songs".into()
+                });
             }
             (request, Err(error)) => self.failure(&request, generation, error, now),
             _ => {
@@ -1257,18 +1355,22 @@ impl App {
                 self.message = Some(format!("Favorite album: {text}"));
             }
             Request::Like(id, liked) => {
-                if self
-                    .playback
-                    .track
-                    .as_ref()
-                    .is_some_and(|track| track.like_id() == id)
-                    && self.playback.liked == Some(*liked)
-                    && !self
-                        .jobs
-                        .iter()
-                        .any(|job| matches!(job.request, Request::Like(..)))
-                {
-                    self.playback.liked = Some(!liked);
+                if !self.has_pending_like(id) {
+                    if *liked {
+                        self.liked_ids.remove(id);
+                    } else if self.liked_loaded {
+                        self.liked_ids.insert(id.clone());
+                    }
+                    if self
+                        .playback
+                        .track
+                        .as_ref()
+                        .is_some_and(|track| track.like_id() == id)
+                        && self.playback.liked == Some(*liked)
+                    {
+                        self.playback.liked = Some(!liked);
+                    }
+                    self.update_rows();
                 }
                 self.message = Some(format!("Like: {text}"));
             }
@@ -1397,6 +1499,15 @@ impl App {
         }
         if !self.has_pending_toggle() {
             self.desired_paused = None;
+        }
+        if let (Some(track), Some(liked)) = (&playback.track, playback.liked)
+            && !track.like_id().is_empty()
+        {
+            if let Some(pending) = self.pending_like(track.like_id()) {
+                playback.liked = Some(pending);
+            } else if self.liked_loaded {
+                self.apply_liked_id(track.like_id(), liked);
+            }
         }
         self.playback = playback;
         self.sampled = now;
@@ -1740,7 +1851,7 @@ impl App {
             .songs
             .iter()
             .map(|song| {
-                let mut row = song_row(song);
+                let mut row = song_row(song, self.is_liked(song));
                 row.current = current
                     .as_ref()
                     .is_some_and(|playing| same_track(song, playing));
@@ -1752,7 +1863,7 @@ impl App {
                 .iter()
                 .enumerate()
                 .map(|(index, track)| {
-                    let mut row = song_row(track);
+                    let mut row = song_row(track, self.is_liked(track));
                     row.current = self.playback.queue_index.map_or_else(
                         || {
                             self.playback.track.as_ref().is_some_and(|current| {
@@ -1775,7 +1886,7 @@ impl App {
         for index in 0..self.playlist_len() {
             let row = match self.playlist_entry(index) {
                 Some(ListEntry::Daily(index)) => self.daily.get(index).map(|track| {
-                    let mut row = song_row(track);
+                    let mut row = song_row(track, self.is_liked(track));
                     row.current = self
                         .playback
                         .track
@@ -1806,7 +1917,7 @@ impl App {
             view.tracks
                 .iter()
                 .map(|track| {
-                    let mut row = song_row(track);
+                    let mut row = song_row(track, self.is_liked(track));
                     row.current = current
                         .as_ref()
                         .is_some_and(|playing| same_track(track, playing));
@@ -1962,6 +2073,70 @@ impl App {
         }
     }
 
+    fn is_liked(&self, track: &Track) -> Option<bool> {
+        (self.liked_loaded && !track.like_id().is_empty())
+            .then(|| self.liked_ids.contains(track.like_id()))
+    }
+
+    fn track_liked_state(&self, track: &Track) -> Option<bool> {
+        if track.like_id().is_empty() {
+            return None;
+        }
+        if self
+            .playback
+            .track
+            .as_ref()
+            .is_some_and(|playing| playing.like_id() == track.like_id())
+            && self.playback.liked.is_some()
+        {
+            return self.playback.liked;
+        }
+        self.is_liked(track)
+    }
+
+    fn apply_liked_id(&mut self, id: &str, liked: bool) {
+        if liked {
+            self.liked_ids.insert(id.to_owned());
+        } else {
+            self.liked_ids.remove(id);
+        }
+    }
+
+    fn has_pending_like(&self, id: &str) -> bool {
+        self.jobs
+            .iter()
+            .any(|job| matches!(&job.request, Request::Like(other, _) if other == id))
+    }
+
+    fn pending_like(&self, id: &str) -> Option<bool> {
+        self.jobs.iter().rev().find_map(|job| match &job.request {
+            Request::Like(other, liked) if other == id => Some(*liked),
+            _ => None,
+        })
+    }
+
+    fn set_track_like(&mut self, track: &Track, liked: bool) {
+        let id = track.like_id().to_owned();
+        if self.liked_loaded {
+            self.apply_liked_id(&id, liked);
+        }
+        if self
+            .playback
+            .track
+            .as_ref()
+            .is_some_and(|current| current.like_id() == id)
+        {
+            self.playback.liked = Some(liked);
+        }
+        self.update_rows();
+        self.message = Some(if liked {
+            "Adding to liked songs…".into()
+        } else {
+            "Removing from liked songs…".into()
+        });
+        self.enqueue(Request::Like(id, liked), 0);
+    }
+
     fn toggle_like(&mut self) {
         let Some(track) = self.playback.track.clone() else {
             self.message = Some("Nothing is playing".into());
@@ -1971,14 +2146,8 @@ impl App {
             self.message = Some("Current track has no ID".into());
             return;
         }
-        let liked = !self.playback.liked.unwrap_or(false);
-        self.playback.liked = Some(liked);
-        self.message = Some(if liked {
-            "Adding to liked songs…".into()
-        } else {
-            "Removing from liked songs…".into()
-        });
-        self.enqueue(Request::Like(track.like_id().to_owned(), liked), 0);
+        let liked = !self.track_liked_state(&track).unwrap_or(false);
+        self.set_track_like(&track, liked);
     }
 
     fn begin_shuffle(&mut self, playlist: Playlist, tracks: Vec<Track>, now: Instant, ticket: u64) {
@@ -2065,6 +2234,7 @@ impl App {
 
     fn switch_tab(&mut self, tab: usize) {
         let previous = self.tab;
+        self.info_overlay = None;
         self.tab = tab;
         if tab == HELP && previous != HELP {
             self.help_return = previous;
@@ -2154,6 +2324,30 @@ impl App {
         if action != Action::None {
             self.message = None;
         }
+        if matches!(
+            action,
+            Action::Tab(_)
+                | Action::Cycle(_)
+                | Action::Enter
+                | Action::Command(_)
+                | Action::Search(_)
+        ) {
+            self.info_overlay = None;
+        }
+        if self.info_overlay.is_some()
+            && matches!(
+                action,
+                Action::Move(_)
+                    | Action::First
+                    | Action::Last
+                    | Action::Goto(_)
+                    | Action::HalfPage(_)
+                    | Action::FocusRail
+                    | Action::FocusMain
+            )
+        {
+            return;
+        }
         match action {
             Action::None => {}
             Action::Quit => self.quit = true,
@@ -2188,7 +2382,9 @@ impl App {
                     } else {
                         self.notices[self.tab].as_deref()
                     };
-                    ui::page_size(height, width, notice)
+                    let has_focus_line = matches!(self.tab, SEARCH | QUEUE | PLAYLISTS | ALBUMS)
+                        && self.selected_track().is_some();
+                    ui::page_size(height, width, notice, has_focus_line)
                 };
                 self.move_selection(delta.saturating_mul((page / 2).max(1) as i32));
             }
@@ -2242,6 +2438,7 @@ impl App {
             }
             Action::Album => self.open_selected_album(),
             Action::CurrentAlbum => self.open_current_album(),
+            Action::Info => self.toggle_info_overlay(),
             Action::Favorite => self.favorite_selected_album(),
             Action::Like => self.like_selected(),
             Action::Current => self.jump_current(),
@@ -2250,6 +2447,9 @@ impl App {
             Action::Remove => self.remove_queue_selection(),
             Action::ShiftQueue(delta) => self.shift_queue_selection(delta),
             Action::Back => {
+                if self.info_overlay.take().is_some() {
+                    return;
+                }
                 if self.tab == HELP {
                     let tab = self.help_return;
                     self.switch_tab(tab);
@@ -2622,24 +2822,67 @@ impl App {
         });
     }
 
+    fn selected_track_source(&self) -> String {
+        match self.tab {
+            SEARCH if self.query.is_empty() => "Search".into(),
+            SEARCH => format!("Search: {}", self.query),
+            QUEUE => "Queue".into(),
+            PLAYLISTS => "Daily Recommendations".into(),
+            ALBUMS => self.album_view.as_ref().map_or_else(
+                || "Album".into(),
+                |view| {
+                    if view.album.title.is_empty() {
+                        "Album".into()
+                    } else {
+                        format!("Album: {}", view.album.title)
+                    }
+                },
+            ),
+            _ => "Now Playing".into(),
+        }
+    }
+
+    fn toggle_info_overlay(&mut self) {
+        if self.info_overlay.take().is_some() {
+            return;
+        }
+        if matches!(self.tab, SEARCH | QUEUE | PLAYLISTS | ALBUMS)
+            && let Some(track) = self.selected_track().cloned()
+        {
+            self.info_overlay = Some(InfoOverlay {
+                track,
+                source: self.selected_track_source(),
+            });
+            return;
+        }
+        if let Some(track) = self.playback.track.clone() {
+            let source = self.active_playing_playlist().map_or_else(
+                || "Now Playing".into(),
+                |list| format!("Now Playing · {}", list.title),
+            );
+            self.info_overlay = Some(InfoOverlay { track, source });
+            return;
+        }
+        self.message = Some("No track selected".into());
+    }
+
     fn like_selected(&mut self) {
-        let track = self.selected_track().cloned();
+        let track = self
+            .info_overlay
+            .as_ref()
+            .map(|overlay| overlay.track.clone())
+            .or_else(|| self.selected_track().cloned());
         if let Some(track) = track {
-            if self
-                .playback
-                .track
-                .as_ref()
-                .is_some_and(|current| current.like_id() == track.like_id())
-            {
-                self.toggle_like();
-                return;
-            }
             if track.like_id().is_empty() {
                 self.message = Some("Selected track has no ID".into());
                 return;
             }
-            self.message = Some(format!("Toggling like: {}", track.title));
-            self.enqueue(Request::ToggleLike(track.like_id().to_owned()), 0);
+            if let Some(was_liked) = self.track_liked_state(&track) {
+                self.set_track_like(&track, !was_liked);
+            } else {
+                self.message = Some(format!("Toggling like: {}", track.title));
+                self.enqueue(Request::ToggleLike(track.like_id().to_owned()), 0);
+            }
             return;
         }
         self.toggle_like();
@@ -2908,7 +3151,7 @@ fn shifted(index: usize, delta: i32, len: usize) -> usize {
         .min(len.saturating_sub(1))
 }
 
-fn song_row(track: &Track) -> Row {
+fn song_row(track: &Track, liked: Option<bool>) -> Row {
     Row {
         title: track.title.clone(),
         detail: [&track.artist, &track.album]
@@ -2920,6 +3163,7 @@ fn song_row(track: &Track) -> Row {
         duration: (track.duration > 0.0).then_some(track.duration),
         playable: track.playable,
         current: false,
+        liked,
     }
 }
 
@@ -2956,6 +3200,7 @@ fn playlist_row(list: &Playlist, kind: &str) -> Row {
         duration: None,
         playable: true,
         current: false,
+        liked: None,
     }
 }
 
@@ -2972,5 +3217,6 @@ fn album_row(album: &Album) -> Row {
         duration: None,
         playable: true,
         current: false,
+        liked: None,
     }
 }

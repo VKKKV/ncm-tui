@@ -3,7 +3,7 @@ pub mod ncm_api;
 pub(crate) mod player;
 
 use crate::model::{Album, BackendStatus, Lyric, Playback, Playlist, Track};
-use std::{fmt, io};
+use std::{collections::HashSet, fmt, io};
 
 #[derive(Debug, Clone)]
 pub enum Request {
@@ -39,6 +39,7 @@ pub enum Request {
     FavoriteAlbum(Album),
     Like(String, bool),
     ToggleLike(String),
+    LikedIds,
 }
 
 #[derive(Debug, Clone)]
@@ -49,6 +50,8 @@ pub enum Reply {
     Playlists(Vec<Playlist>),
     Albums(Vec<Album>),
     Lyrics(Vec<Lyric>),
+    Liked(String, bool),
+    LikedIds(Option<HashSet<String>>),
     Ack,
 }
 

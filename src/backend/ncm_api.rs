@@ -593,7 +593,22 @@ impl Backend for NcmApi {
                 } else {
                     self.liked.remove(id);
                 }
-                Ok(Reply::Ack)
+                Ok(Reply::Liked(id.clone(), liked))
+            }
+            LikedIds => {
+                if self.user_id.is_none() {
+                    return Ok(Reply::LikedIds(None));
+                }
+                if !self.liked_loaded
+                    && let Some(uid) = self.user_id.as_deref()
+                    && let Ok(ids) = self.api.liked_ids(uid)
+                {
+                    self.liked = ids.into_iter().collect();
+                    self.liked_loaded = true;
+                }
+                Ok(Reply::LikedIds(
+                    self.liked_loaded.then(|| self.liked.clone()),
+                ))
             }
             StartDaily(tracks) => self.start_queue(tracks.clone()).map(|()| Reply::Ack),
             StartPlaylist(list) => {

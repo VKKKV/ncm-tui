@@ -1,6 +1,7 @@
 mod cover;
 mod lists;
 mod now;
+mod overlay;
 mod status;
 mod tabs;
 mod theme;
@@ -47,6 +48,28 @@ pub struct View<'a> {
     pub show_setup: bool,
     pub vim_keymap: &'a KeymapHelp,
     pub help_offset: usize,
+    pub focused_track: Option<FocusedTrack<'a>>,
+    pub track_overlay: Option<TrackOverlay<'a>>,
+}
+
+pub struct FocusedTrack<'a> {
+    pub title: &'a str,
+    pub artist: &'a str,
+    pub album: &'a str,
+    pub duration: f64,
+    pub playable: bool,
+    pub liked: Option<bool>,
+}
+
+pub struct TrackOverlay<'a> {
+    pub title: &'a str,
+    pub artist: &'a str,
+    pub album: &'a str,
+    pub duration: f64,
+    pub playable: bool,
+    pub liked: Option<bool>,
+    pub source: &'a str,
+    pub art: Option<&'a Art>,
 }
 
 #[derive(Clone)]
@@ -56,6 +79,7 @@ pub struct Row {
     pub duration: Option<f64>,
     pub playable: bool,
     pub current: bool,
+    pub liked: Option<bool>,
 }
 
 const WIDE: u16 = 100;
@@ -136,13 +160,13 @@ fn center_sections(
     (context, content, cover)
 }
 
-pub fn page_size(height: u16, width: u16, notice: Option<&str>) -> usize {
+pub fn page_size(height: u16, width: u16, notice: Option<&str>, has_focus_line: bool) -> usize {
     if width == 0 {
         return 0;
     }
     let screen = Screen::new(Rect::new(0, 0, width, height), true);
     let (_, body, _) = center_sections(screen.center, screen.covers.is_empty(), true, false, true);
-    let list_rows = body.height.saturating_sub(1);
+    let list_rows = body.height.saturating_sub(1 + u16::from(has_focus_line));
     let notice_rows = notice.map_or(0, |text| {
         theme::wrap_text(text, body.width)
             .len()
@@ -205,40 +229,53 @@ pub fn draw(frame: &mut Frame, view: &View<'_>) {
     }
     frame.render_widget(rule, screen.rule);
     tabs::draw(frame, screen.rail, view, area.width < HORIZONTAL);
-    cover::sidebar(frame, screen.covers, area.width >= WIDE, view);
+    let overlay_blocks_sidebar = view.track_overlay.is_some()
+        && view.image_picker.is_some_and(|picker| {
+            matches!(
+                picker.protocol_type(),
+                ratatui_image::picker::ProtocolType::Kitty
+                    | ratatui_image::picker::ProtocolType::Sixel
+                    | ratatui_image::picker::ProtocolType::Iterm2
+            )
+        })
+        && overlay::track_info_bounds(area).intersects(screen.covers);
+    if !overlay_blocks_sidebar {
+        cover::sidebar(frame, screen.covers, area.width >= WIDE, view);
+    }
     status::bottom(frame, screen.bottom, view);
 
     if show_setup {
         lists::setup(frame, screen.center, view);
-        return;
-    }
-    if view.tab == 5 {
+    } else if view.tab == 5 {
         let content = help_status(frame, screen.center, view);
         lists::help(frame, content, view);
-        return;
+    } else {
+        let feedback = matches!(
+            view.status,
+            BackendStatus::Error(_) | BackendStatus::Setup(_)
+        ) || view.message.is_some()
+            || (view.tab == 0 && view.notice.is_some());
+        let (context, content, cover_height) = center_sections(
+            screen.center,
+            screen.covers.is_empty(),
+            matches!(view.tab, 1..=4),
+            view.playback.track.is_some(),
+            feedback,
+        );
+        now::header(
+            frame,
+            context,
+            view,
+            cover_height,
+            matches!(view.tab, 1..=4),
+        );
+        match view.tab {
+            0 => now::body(frame, content, view),
+            _ => lists::draw(frame, content, view),
+        }
     }
-    let feedback = matches!(
-        view.status,
-        BackendStatus::Error(_) | BackendStatus::Setup(_)
-    ) || view.message.is_some()
-        || (view.tab == 0 && view.notice.is_some());
-    let (context, content, cover_height) = center_sections(
-        screen.center,
-        screen.covers.is_empty(),
-        matches!(view.tab, 1..=4),
-        view.playback.track.is_some(),
-        feedback,
-    );
-    now::header(
-        frame,
-        context,
-        view,
-        cover_height,
-        matches!(view.tab, 1..=4),
-    );
-    match view.tab {
-        0 => now::body(frame, content, view),
-        _ => lists::draw(frame, content, view),
+    if let Some(info) = &view.track_overlay {
+        overlay::track_info(frame, area, info, view.image_picker);
     }
 }
 

@@ -596,6 +596,7 @@ fn list(app: &App) -> Value {
                 "duration": row.duration,
                 "playable": row.playable,
                 "current": row.current,
+                "liked": row.liked,
             })
         })
         .collect();

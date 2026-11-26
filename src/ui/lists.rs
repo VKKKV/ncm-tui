@@ -5,7 +5,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 
 use super::theme::{BOLD, FOCUS_BG, MUTED, RED, TEXT, clean, fit, time, wrap_text};
-use super::{View, row, take_cols, take_rows};
+use super::{FocusedTrack, View, row, take_cols, take_rows};
 use crate::keymap::KeymapHelp;
 use crate::model::{BackendStatus, SETUP_COMMANDS};
 
@@ -59,6 +59,11 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, view: &View<'_>) {
         spans.push(Span::styled(hint, MUTED));
     }
     frame.render_widget(Line::from(spans), header);
+    if let Some(focused) = &view.focused_track {
+        let (detail_area, rest) = take_rows(items, 1);
+        items = rest;
+        focused_detail(frame, detail_area, focused);
+    }
     if let Some(notice) = view.notice {
         let wrapped = wrap_text(notice, area.width);
         let height = (wrapped.len() as u16).min(items.height);
@@ -77,6 +82,63 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, view: &View<'_>) {
     }
 }
 
+fn focused_detail(frame: &mut Frame, area: Rect, track: &FocusedTrack<'_>) {
+    if area.is_empty() {
+        return;
+    }
+    let width = usize::from(area.width);
+    let dur = time(track.duration);
+    let status = if track.playable {
+        "playable"
+    } else {
+        "unavailable"
+    };
+    let status_style = if track.playable { MUTED } else { RED };
+    let mut left_parts = Vec::new();
+    if !track.title.is_empty() {
+        left_parts.push(clean(track.title).into_owned());
+    }
+    if !track.artist.is_empty() {
+        left_parts.push(clean(track.artist).into_owned());
+    }
+    if !track.album.is_empty() {
+        left_parts.push(clean(track.album).into_owned());
+    }
+    let left_raw = left_parts.join(" · ");
+    let right_raw = format!("{dur} · {status}");
+    let right_width = Span::raw(&right_raw).width();
+    let heart_width = if track.liked.is_some() { 2 } else { 0 };
+    if width < right_width + heart_width + 6 {
+        let mut full = String::new();
+        if let Some(liked) = track.liked {
+            full.push(if liked { '♥' } else { '♡' });
+            full.push(' ');
+        }
+        if !left_raw.is_empty() {
+            full.push_str(&left_raw);
+            full.push_str(" · ");
+        }
+        full.push_str(&right_raw);
+        frame.render_widget(Line::styled(fit(&full, width).into_owned(), MUTED), area);
+        return;
+    }
+    let mut spans = Vec::new();
+    if let Some(liked) = track.liked {
+        let (heart, style) = if liked { ("♥", RED) } else { ("♡", MUTED) };
+        spans.push(Span::styled(heart, style));
+        spans.push(Span::raw(" "));
+    }
+    let left_budget = width.saturating_sub(right_width + heart_width + 2);
+    let left_text = fit(&left_raw, left_budget).into_owned();
+    let left_used = Span::raw(&left_text).width();
+    let gap = width.saturating_sub(heart_width + left_used + right_width);
+    spans.push(Span::styled(left_text, TEXT));
+    spans.push(Span::raw(" ".repeat(gap)));
+    spans.push(Span::styled(format!("{dur} · "), MUTED));
+    spans.push(Span::styled(status, status_style));
+    frame.render_widget(Line::from(spans), area);
+}
+
 pub(super) fn rows(frame: &mut Frame, area: Rect, view: &View<'_>, empty: &str) {
     if area.is_empty() {
         return;
@@ -91,6 +153,7 @@ pub(super) fn rows(frame: &mut Frame, area: Rect, view: &View<'_>, empty: &str) 
         .saturating_sub(height / 2)
         .min(view.rows.len().saturating_sub(height));
     let columns = area.width;
+    let has_heart = columns >= 16 && view.rows.iter().any(|item| item.liked.is_some());
     let has_duration = view.rows.iter().any(|item| item.duration.is_some());
     let duration_width = if columns >= 20 && has_duration { 7 } else { 0 };
     let detail_width = if columns >= 32 {
@@ -131,6 +194,11 @@ pub(super) fn rows(frame: &mut Frame, area: Rect, view: &View<'_>, empty: &str) 
         let (detail, duration) = take_cols(rest, detail_width);
         let (marker_col, title_rest) = take_cols(title, 1);
         let (state_col, title_rest) = take_cols(title_rest, 1);
+        let (heart_col, title_rest) = if has_heart {
+            take_cols(title_rest, 1)
+        } else {
+            (Rect::default(), title_rest)
+        };
         let (_, title_text) = take_cols(title_rest, 1);
         let secondary = if focused {
             MUTED.add_modifier(Modifier::BOLD)
@@ -148,6 +216,13 @@ pub(super) fn rows(frame: &mut Frame, area: Rect, view: &View<'_>, empty: &str) 
         let detail_max = usize::from(detail.width).saturating_sub(detail_gap);
         frame.render_widget(Line::styled(marker, marker_style), marker_col);
         frame.render_widget(Line::styled(state, style), state_col);
+        if has_heart {
+            let (heart, heart_style) = match item.liked {
+                Some(true) => ("♥", RED),
+                _ => (" ", style),
+            };
+            frame.render_widget(Line::styled(heart, heart_style), heart_col);
+        }
         frame.render_widget(Line::styled(fit(&item.title, title_max), style), title_text);
         frame.render_widget(
             Line::styled(fit(&item.detail, detail_max), secondary),
@@ -191,7 +266,7 @@ const KEYMAP: &[&str] = &[
     "FOCUS   h rail · l main",
     "MOVE    j/k · gg/G · {n}gg/G · Ctrl-u/d",
     "JUMP    / then n/N · g. playing row",
-    "OPEN    Enter · A album · gA playing album · Esc back",
+    "OPEN    Enter · v info · A album · gA playing album · Esc back",
     "SEARCH  / jump lyrics/list · 2 songs",
     "PLAY    Space · [ ] · ←/→ · +/− · {n}",
     "MUSIC   i/a enter · h/l prev/next · j/k volume · H/L seek · Space play · Esc exit",
