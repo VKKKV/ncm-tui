@@ -7,6 +7,7 @@ use super::theme::{ACCENT, BG, BOLD, MUTED, RED};
 use super::{View, row};
 
 const TABS: [&str; 6] = ["now", "search", "queue", "playlists", "albums", "help"];
+const FULL_HORIZONTAL: u16 = 55;
 
 pub(super) fn draw(frame: &mut Frame, area: Rect, view: &View<'_>, horizontal: bool) {
     let mut spans = Vec::new();
@@ -37,7 +38,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, view: &View<'_>, horizontal: b
             if index > 0 {
                 spans.push(Span::raw("  "));
             }
-            let tab = if area.width < 43 && !active && !focused {
+            let tab = if area.width < FULL_HORIZONTAL && !active && !focused {
                 number.to_string()
             } else {
                 format!("{number} {label}")
