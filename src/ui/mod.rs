@@ -8,8 +8,8 @@ mod theme;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
-use ratatui::text::Line;
-use ratatui::widgets::Block;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Paragraph, Wrap};
 use ratatui_image::picker::Picker;
 
 use crate::cover::Art;
@@ -144,17 +144,42 @@ pub fn page_size(height: u16, width: u16) -> usize {
     usize::from(body.height.saturating_sub(1))
 }
 
-pub(crate) fn help_max_offset(help: &KeymapHelp, height: u16, width: u16) -> usize {
+fn help_content_area(
+    height: u16,
+    width: u16,
+    status: &BackendStatus,
+    notice: Option<&str>,
+    message: Option<&str>,
+) -> Rect {
     let screen = Screen::new(Rect::new(0, 0, width, height), false);
-    if screen.center.is_empty() {
-        return 0;
-    }
-    lists::Help::new(help, screen.center.width).max_offset(screen.center.height)
+    let banner = help_banner_rows(screen.center.width, status, notice, message);
+    let (_, content) = take_rows(screen.center, banner);
+    content
 }
 
-pub(crate) fn help_page_size(height: u16, width: u16) -> usize {
-    let screen = Screen::new(Rect::new(0, 0, width, height), false);
-    usize::from(screen.center.height)
+pub(crate) fn help_max_offset(
+    help: &KeymapHelp,
+    height: u16,
+    width: u16,
+    status: &BackendStatus,
+    notice: Option<&str>,
+    message: Option<&str>,
+) -> usize {
+    let content = help_content_area(height, width, status, notice, message);
+    if content.is_empty() {
+        return 0;
+    }
+    lists::Help::new(help, content.width).max_offset(content.height)
+}
+
+pub(crate) fn help_page_size(
+    height: u16,
+    width: u16,
+    status: &BackendStatus,
+    notice: Option<&str>,
+    message: Option<&str>,
+) -> usize {
+    usize::from(help_content_area(height, width, status, notice, message).height)
 }
 
 pub fn draw(frame: &mut Frame, view: &View<'_>) {
@@ -210,22 +235,109 @@ pub fn draw(frame: &mut Frame, view: &View<'_>) {
     }
 }
 
+fn help_banners<'a>(
+    status: &'a BackendStatus,
+    notice: Option<&'a str>,
+    message: Option<&'a str>,
+) -> [Option<(&'a str, Style)>; 2] {
+    let status_banner = match status {
+        BackendStatus::Setup(reason) | BackendStatus::Error(reason) => {
+            Some((reason.as_str(), theme::RED))
+        }
+        _ => None,
+    };
+    let feedback_banner = notice
+        .map(|text| (text, theme::RED))
+        .or_else(|| message.map(|text| (text, theme::MUTED)));
+    [status_banner, feedback_banner]
+}
+
 fn help_status(frame: &mut Frame, mut area: Rect, view: &View<'_>) -> Rect {
-    if let BackendStatus::Setup(reason) | BackendStatus::Error(reason) = view.status {
-        let (banner, rest) = take_rows(area, 1);
-        frame.render_widget(Line::styled(theme::clean(reason), theme::RED), banner);
-        area = rest;
-    }
-    if let Some(notice) = view.notice {
-        let (banner, rest) = take_rows(area, 1);
-        frame.render_widget(Line::styled(theme::clean(notice), theme::RED), banner);
-        area = rest;
-    } else if let Some(message) = view.message {
-        let (banner, rest) = take_rows(area, 1);
-        frame.render_widget(Line::styled(theme::clean(message), theme::MUTED), banner);
+    for (text, style) in help_banners(view.status, view.notice, view.message)
+        .into_iter()
+        .flatten()
+    {
+        let rows = help_banner_height(text, area.width);
+        let (banner, rest) = take_rows(area, rows);
+        frame.render_widget(
+            Paragraph::new(Line::styled(theme::clean(text), style)).wrap(Wrap { trim: true }),
+            banner,
+        );
         area = rest;
     }
     area
+}
+
+fn help_banner_rows(
+    width: u16,
+    status: &BackendStatus,
+    notice: Option<&str>,
+    message: Option<&str>,
+) -> u16 {
+    help_banners(status, notice, message)
+        .into_iter()
+        .flatten()
+        .fold(0u16, |rows, (text, _)| {
+            rows.saturating_add(help_banner_height(text, width))
+        })
+}
+
+fn help_banner_height(text: &str, width: u16) -> u16 {
+    if width == 0 {
+        return 0;
+    }
+    let clean = theme::clean(text);
+    let width = usize::from(width);
+    if Line::raw(clean.as_ref()).width() <= width {
+        return 1;
+    }
+    let mut rows = 1u16;
+    let mut line_width = 0usize;
+    let mut has_line = false;
+    let mut word_width = 0usize;
+    let mut ws_width = 0usize;
+    let mut prev_non_ws = false;
+
+    for grapheme in Line::raw(clean.as_ref()).styled_graphemes(Style::default()) {
+        let is_ws = grapheme.symbol.chars().all(char::is_whitespace);
+        let sym_width = Span::raw(grapheme.symbol).width();
+        if sym_width > width {
+            continue;
+        }
+        let word_found = prev_non_ws && is_ws;
+        let trimmed_overflow = !has_line && word_width + sym_width > width;
+        let ws_overflow = !has_line && ws_width + sym_width > width;
+        if word_found || trimmed_overflow || ws_overflow {
+            if has_line {
+                line_width += ws_width;
+            }
+            line_width += word_width;
+            has_line = true;
+            ws_width = 0;
+            word_width = 0;
+        }
+        if line_width >= width || (sym_width > 0 && line_width + ws_width + word_width >= width) {
+            rows += 1;
+            if rows >= 2 {
+                return 2;
+            }
+            let remaining = width.saturating_sub(line_width);
+            line_width = 0;
+            has_line = false;
+            ws_width = ws_width.saturating_sub(remaining);
+            if is_ws && ws_width == 0 {
+                prev_non_ws = false;
+                continue;
+            }
+        }
+        if is_ws {
+            ws_width += sym_width;
+        } else {
+            word_width += sym_width;
+        }
+        prev_non_ws = !is_ws;
+    }
+    rows
 }
 
 fn take_rows(area: Rect, rows: u16) -> (Rect, Rect) {

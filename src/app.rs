@@ -2020,17 +2020,14 @@ impl App {
 
     fn help_max_offset(&self) -> usize {
         let (width, height) = self.viewport;
-        let height = height.saturating_sub(self.help_banner_rows());
-        ui::help_max_offset(self.input.help(), height, width)
-    }
-
-    fn help_banner_rows(&self) -> u16 {
-        let error = u16::from(matches!(
-            self.status,
-            BackendStatus::Setup(_) | BackendStatus::Error(_)
-        ));
-        let notice = self.notices[HELP].is_some() || self.message.is_some();
-        error + u16::from(notice)
+        ui::help_max_offset(
+            self.input.help(),
+            height,
+            width,
+            &self.status,
+            self.notices[HELP].as_deref(),
+            self.message.as_deref(),
+        )
     }
 
     fn move_selection(&mut self, offset: i32) {
@@ -2113,7 +2110,13 @@ impl App {
             Action::HalfPage(delta) => {
                 let (width, height) = self.viewport;
                 let page = if self.tab == HELP {
-                    ui::help_page_size(height.saturating_sub(self.help_banner_rows()), width)
+                    ui::help_page_size(
+                        height,
+                        width,
+                        &self.status,
+                        self.notices[HELP].as_deref(),
+                        self.message.as_deref(),
+                    )
                 } else {
                     ui::page_size(height, width)
                 };
