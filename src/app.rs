@@ -1484,7 +1484,8 @@ impl App {
     }
 
     fn playlist_entry(&self, index: usize) -> Option<ListEntry> {
-        let order: [(usize, fn(usize) -> ListEntry); 4] = if self.playlist_query.is_empty() {
+        type Entry = (usize, fn(usize) -> ListEntry);
+        let order: [Entry; 4] = if self.playlist_query.is_empty() {
             [
                 (self.daily.len(), ListEntry::Daily),
                 (self.favorites.len(), ListEntry::Favorite),
