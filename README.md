@@ -123,7 +123,7 @@ daemon 返回失败时输出 `{"ok":false,"error":"..."}` 并返回非 0，socke
 | `volume <0-100>` / `seek <秒>` | 设置音量、跳转进度 |
 | `like` | 切换当前歌曲爱心 |
 | `favorite` | 收藏当前打开的专辑 |
-| `add` | 添加选中项到队列；`add album <序号>` / `add playlist <序号>` 追加整张 |
+| `add` | 添加选中项到队列；`add album <序号>` / `add playlist <查询|序号>` 追加整张 |
 | `remove [序号]` / `clear` | 删除选中或指定队列项 / 清空队列 |
 | `move <from> <to>` / `queue-up` / `queue-down` | 移动队列项 |
 | `search <查询>` | 搜索歌曲并列出结果；结果可能仍在加载，查看 `pending` |

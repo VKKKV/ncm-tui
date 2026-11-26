@@ -285,11 +285,17 @@ fn dispatch(app: &mut App, line: &str) -> Value {
                 settle(app);
                 status(app)
             } else if let Some(rest) = argument.strip_prefix("playlist ") {
-                let Ok(index) = rest.trim().parse::<usize>() else {
-                    return error("usage: add playlist <index>");
-                };
-                app.command("tab 4");
-                app.select(index);
+                match rest.trim().parse::<usize>() {
+                    Ok(index) => {
+                        app.command("tab 4");
+                        app.select(index);
+                    }
+                    Err(_) => {
+                        app.command(&format!("playlist {rest}"));
+                        settle(app);
+                        app.select(0);
+                    }
+                }
                 app.action(Action::Add);
                 settle(app);
                 status(app)
@@ -581,7 +587,7 @@ fn help() -> Value {
             "play | pause | toggle | next | prev (alias: previous)",
             "volume <0-100> (alias: vol) | seek <seconds>",
             "like | favorite | clear",
-            "add [album <index> | playlist <index>]",
+            "add [album <index> | playlist <query|index>]",
             "remove [index] | move <from> <to> | queue-up | queue-down",
             "search <query>",
             "playlist <query>",
