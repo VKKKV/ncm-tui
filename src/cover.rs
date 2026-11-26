@@ -1,6 +1,8 @@
+use std::collections::{HashSet, VecDeque};
 use std::error::Error;
 use std::io::{self, Cursor, Read};
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::thread;
 use std::time::Duration;
 
 use image::{DynamicImage, ImageReader, Limits, RgbImage, imageops::FilterType};
@@ -16,6 +18,172 @@ const MAX_DIMENSION: u32 = 4096;
 const ART_IMAGE: u32 = 512;
 const ART_SIZE: u32 = 64;
 const TIMEOUT: Duration = Duration::from_secs(8);
+const CACHE_CAPACITY: usize = 64;
+const WORKERS: usize = 2;
+const MAX_QUEUED: usize = 16;
+
+struct CoverJob {
+    url: String,
+    priority: bool,
+}
+
+struct CoverState {
+    cache: VecDeque<(String, Arc<Art>)>,
+    pending: HashSet<String>,
+    jobs: VecDeque<CoverJob>,
+    closed: bool,
+}
+
+struct Shared {
+    state: Mutex<CoverState>,
+    cvar: Condvar,
+}
+
+pub struct CoverHub {
+    shared: Arc<Shared>,
+    recv: mpsc::Receiver<(String, bool)>,
+    workers: Vec<thread::JoinHandle<()>>,
+}
+
+impl CoverHub {
+    pub fn new() -> io::Result<Self> {
+        let shared = Arc::new(Shared {
+            state: Mutex::new(CoverState {
+                cache: VecDeque::new(),
+                pending: HashSet::new(),
+                jobs: VecDeque::new(),
+                closed: false,
+            }),
+            cvar: Condvar::new(),
+        });
+        let (tx, recv) = mpsc::channel();
+        let mut workers = Vec::with_capacity(WORKERS);
+        for index in 0..WORKERS {
+            let shared = Arc::clone(&shared);
+            let tx = tx.clone();
+            let handle = thread::Builder::new()
+                .name(format!("cover-{index}"))
+                .spawn(move || {
+                    loop {
+                        let url = {
+                            let Ok(mut state) = shared.state.lock() else {
+                                break;
+                            };
+                            while state.jobs.is_empty() && !state.closed {
+                                state = match shared.cvar.wait(state) {
+                                    Ok(guard) => guard,
+                                    Err(_) => return,
+                                };
+                            }
+                            if state.closed {
+                                break;
+                            }
+                            let Some(job) = state.jobs.pop_front() else {
+                                continue;
+                            };
+                            job.url
+                        };
+                        let art = fetch(&url).ok().map(Arc::new);
+                        let ok = art.is_some();
+                        {
+                            let Ok(mut state) = shared.state.lock() else {
+                                break;
+                            };
+                            state.pending.remove(&url);
+                            if let Some(art) = art {
+                                if let Some(pos) =
+                                    state.cache.iter().position(|(key, _)| key == &url)
+                                {
+                                    state.cache.remove(pos);
+                                }
+                                state.cache.push_front((url.clone(), art));
+                                state.cache.truncate(CACHE_CAPACITY);
+                            }
+                        }
+                        if tx.send((url, ok)).is_err() {
+                            break;
+                        }
+                    }
+                })?;
+            workers.push(handle);
+        }
+        Ok(Self {
+            shared,
+            recv,
+            workers,
+        })
+    }
+
+    pub fn get(&self, url: &str) -> Option<Arc<Art>> {
+        let mut state = self.shared.state.lock().ok()?;
+        let pos = state.cache.iter().position(|(key, _)| key == url)?;
+        let entry = state.cache.remove(pos)?;
+        let art = Arc::clone(&entry.1);
+        state.cache.push_front(entry);
+        Some(art)
+    }
+
+    pub fn request(&self, url: &str, priority: bool) -> Option<Arc<Art>> {
+        let mut state = self.shared.state.lock().ok()?;
+        if let Some(pos) = state.cache.iter().position(|(key, _)| key == url) {
+            let entry = state.cache.remove(pos)?;
+            let art = Arc::clone(&entry.1);
+            state.cache.push_front(entry);
+            return Some(art);
+        }
+        if state.pending.contains(url) {
+            if priority
+                && let Some(pos) = state
+                    .jobs
+                    .iter()
+                    .position(|job| job.url == url && !job.priority)
+            {
+                state.jobs.remove(pos);
+                state.jobs.push_front(CoverJob {
+                    url: url.to_owned(),
+                    priority: true,
+                });
+            }
+            return None;
+        }
+        if !priority && state.jobs.len() >= MAX_QUEUED {
+            return None;
+        }
+        state.pending.insert(url.to_owned());
+        let job = CoverJob {
+            url: url.to_owned(),
+            priority,
+        };
+        if priority {
+            state.jobs.push_front(job);
+        } else {
+            state.jobs.push_back(job);
+        }
+        self.shared.cvar.notify_one();
+        None
+    }
+
+    pub fn poll(&self) -> Vec<(String, bool)> {
+        let mut done = Vec::new();
+        while let Ok(item) = self.recv.try_recv() {
+            done.push(item);
+        }
+        done
+    }
+}
+
+impl Drop for CoverHub {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.shared.state.lock() {
+            state.closed = true;
+            state.jobs.clear();
+            self.shared.cvar.notify_all();
+        }
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
+        }
+    }
+}
 
 pub struct Art {
     image: DynamicImage,

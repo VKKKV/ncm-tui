@@ -1,7 +1,7 @@
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui_image::picker::Picker;
 
 use super::take_rows;
@@ -12,6 +12,7 @@ pub(super) fn panel(
     frame: &mut Frame,
     area: Rect,
     label: &str,
+    loading: bool,
     art: Option<&Art>,
     seed: &str,
     picker: Option<&Picker>,
@@ -27,7 +28,12 @@ pub(super) fn panel(
     let x = area.x + area.width.saturating_sub(image_width) / 2;
     let heading = Rect::new(x, y, image_width, 1);
     let body = Rect::new(x, y + 1, image_width, image_height);
-    frame.render_widget(Line::styled(label, MUTED), heading);
+    let heading_line = if loading {
+        Line::from(vec![Span::styled(label, MUTED), Span::styled(" …", MUTED)])
+    } else {
+        Line::styled(label, MUTED)
+    };
+    frame.render_widget(heading_line, heading);
     picture(frame, body, art, seed, picker);
 }
 
@@ -103,6 +109,7 @@ pub(super) fn sidebar(frame: &mut Frame, area: Rect, wide: bool, view: &super::V
             frame,
             album,
             "ALBUM",
+            view.album_loading,
             view.album_art,
             title,
             view.image_picker,
@@ -111,6 +118,7 @@ pub(super) fn sidebar(frame: &mut Frame, area: Rect, wide: bool, view: &super::V
             frame,
             playlist,
             view.playlist_label,
+            view.playlist_loading,
             view.playlist_art,
             view.playlist_title.unwrap_or("Playlist"),
             view.image_picker,
@@ -120,6 +128,7 @@ pub(super) fn sidebar(frame: &mut Frame, area: Rect, wide: bool, view: &super::V
             frame,
             area,
             "ALBUM",
+            view.album_loading,
             view.album_art,
             title,
             view.image_picker,

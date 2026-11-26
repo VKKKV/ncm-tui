@@ -12,7 +12,7 @@ use ratatui_image::picker::Picker;
 
 use crate::{
     backend::{Backend, Error, Reply, Request},
-    cover::{self, Art},
+    cover::{Art, CoverHub},
     daily::DailyGate,
     input::{Action, Input},
     keymap::Keymap,
@@ -117,88 +117,53 @@ struct ProgressSample {
 
 type BackendReply = (Work, Result<Reply, Error>);
 
+#[derive(Default)]
 struct ArtSlot {
     url: Option<String>,
     art: Option<Arc<Art>>,
-    send: Option<mpsc::Sender<String>>,
-    recv: mpsc::Receiver<(String, Option<Arc<Art>>)>,
-    busy: bool,
+    loading: bool,
 }
 
 impl ArtSlot {
-    fn new() -> io::Result<Self> {
-        let (send, requests) = mpsc::channel::<String>();
-        let (answers, recv) = mpsc::channel();
-        thread::Builder::new().name("cover".into()).spawn(move || {
-            let mut cache: VecDeque<(String, Arc<Art>)> = VecDeque::new();
-            while let Ok(url) = requests.recv() {
-                let result = if let Some(i) = cache.iter().position(|entry| entry.0 == url) {
-                    cache.remove(i).map(|entry| entry.1)
-                } else {
-                    cover::fetch(&url).ok().map(Arc::new)
-                };
-                if let Some(art) = &result {
-                    cache.push_front((url.clone(), Arc::clone(art)));
-                    cache.truncate(24);
-                }
-                if answers.send((url, result)).is_err() {
-                    break;
-                }
-            }
-        })?;
-        Ok(Self {
-            url: None,
-            art: None,
-            send: Some(send),
-            recv,
-            busy: false,
-        })
-    }
-
-    fn select(&mut self, url: Option<&str>) {
+    fn select(&mut self, url: Option<&str>, hub: &CoverHub) {
         let url = url.map(str::trim).filter(|u| !u.is_empty());
-        if self.url.as_deref() != url {
-            self.url = url.map(str::to_owned);
-            self.art = None;
-            self.start();
-        }
-    }
-
-    fn start(&mut self) {
-        if !self.busy
-            && let Some(url) = &self.url
-            && let Some(send) = &self.send
-        {
-            self.busy = send.send(url.clone()).is_ok();
-            if !self.busy {
-                self.send = None;
-            }
-        }
-    }
-
-    fn tick(&mut self) -> bool {
-        match self.recv.try_recv() {
-            Ok((url, art)) => {
-                self.busy = false;
-                if self.url.as_ref() == Some(&url) {
-                    self.art = art;
+        if self.url.as_deref() == url {
+            if let Some(url) = url
+                && self.art.is_none()
+                && !self.loading
+            {
+                if let Some(art) = hub.request(url, true) {
+                    self.art = Some(art);
                 } else {
-                    self.start();
+                    self.loading = true;
                 }
-                true
             }
-            Err(mpsc::TryRecvError::Disconnected) => {
-                self.send = None;
-                std::mem::take(&mut self.busy)
+            return;
+        }
+        self.url = url.map(str::to_owned);
+        match url {
+            None => {
+                self.art = None;
+                self.loading = false;
             }
-            Err(mpsc::TryRecvError::Empty) => false,
+            Some(url) => {
+                if let Some(art) = hub.request(url, true) {
+                    self.art = Some(art);
+                    self.loading = false;
+                } else {
+                    self.loading = true;
+                }
+            }
         }
     }
-}
 
-impl Drop for ArtSlot {
-    fn drop(&mut self) {
-        self.send.take();
+    fn complete(&mut self, url: &str, ok: bool, hub: &CoverHub) -> bool {
+        if self.url.as_deref() != Some(url) {
+            return false;
+        }
+        self.loading = false;
+        self.art = if ok { hub.get(url) } else { None };
+        true
     }
 }
 
@@ -254,8 +219,10 @@ pub struct App {
     liked_loaded: bool,
     info_overlay: Option<InfoOverlay>,
     last_played: Option<Track>,
+    covers: CoverHub,
     album: ArtSlot,
     playlist: ArtSlot,
+    overlay_art: ArtSlot,
     image_picker: Option<Picker>,
     jobs: VecDeque<Work>,
     in_flight: bool,
@@ -353,8 +320,10 @@ impl App {
             liked_loaded: false,
             info_overlay: None,
             last_played: None,
-            album: ArtSlot::new()?,
-            playlist: ArtSlot::new()?,
+            covers: CoverHub::new()?,
+            album: ArtSlot::default(),
+            playlist: ArtSlot::default(),
+            overlay_art: ArtSlot::default(),
             image_picker: None,
             jobs: VecDeque::new(),
             in_flight: false,
@@ -406,8 +375,9 @@ impl App {
             message: self.message.as_deref(),
             pending: self.in_flight
                 || !self.jobs.is_empty()
-                || self.album.busy
-                || self.playlist.busy,
+                || self.album.loading
+                || self.playlist.loading
+                || self.overlay_art.loading,
             spinner: self.spinner_frame.map(|index| SPINNER_FRAMES[index]),
             buffering: !matches!(self.buffer, BufferState::Idle),
             playlist_title: self.playlist_context().map(|list| list.title.as_str()),
@@ -431,6 +401,8 @@ impl App {
             }),
             album_art: self.album.art.as_deref(),
             playlist_art: self.playlist_context().and(self.playlist.art.as_deref()),
+            album_loading: self.album.loading,
+            playlist_loading: self.playlist_context().is_some() && self.playlist.loading,
             image_picker: self.image_picker.as_ref(),
             confirm_clear: self.input.confirming(),
             show_setup: self.setup,
@@ -459,14 +431,16 @@ impl App {
     fn track_overlay_view(&self) -> Option<TrackOverlay<'_>> {
         let overlay = self.info_overlay.as_ref()?;
         let cover_url = self.resolve_track_cover(&overlay.track);
-        let art = cover_url.as_deref().and_then(|url| {
-            if self.album.url.as_deref() == Some(url) {
-                self.album.art.as_deref()
-            } else if self.playlist.url.as_deref() == Some(url) {
-                self.playlist.art.as_deref()
-            } else {
-                None
-            }
+        let art = self.overlay_art.art.as_deref().or_else(|| {
+            cover_url.as_deref().and_then(|url| {
+                if self.album.url.as_deref() == Some(url) {
+                    self.album.art.as_deref()
+                } else if self.playlist.url.as_deref() == Some(url) {
+                    self.playlist.art.as_deref()
+                } else {
+                    None
+                }
+            })
         });
         Some(TrackOverlay {
             title: &overlay.track.title,
@@ -494,7 +468,12 @@ impl App {
     }
 
     pub fn tick(&mut self, now: Instant) -> bool {
-        let mut dirty = self.album.tick() | self.playlist.tick();
+        let mut dirty = false;
+        for (url, ok) in self.covers.poll() {
+            dirty |= self.album.complete(&url, ok, &self.covers);
+            dirty |= self.playlist.complete(&url, ok, &self.covers);
+            dirty |= self.overlay_art.complete(&url, ok, &self.covers);
+        }
         if self.check_buffering(now) {
             dirty = true;
         }
@@ -564,8 +543,9 @@ impl App {
         }
         let working = (self.in_flight && !self.in_flight_poll)
             || !self.jobs.is_empty()
-            || self.album.busy
-            || self.playlist.busy;
+            || self.album.loading
+            || self.playlist.loading
+            || self.overlay_art.loading;
         let next_frame = if working {
             let since = *self.activity_since.get_or_insert(now);
             let elapsed = now.saturating_duration_since(since);
@@ -877,6 +857,7 @@ impl App {
                 self.queue = tracks;
                 self.notices[QUEUE] = None;
                 self.update_rows();
+                self.prefetch_upcoming_covers();
             }
             (PlaylistTracks(_), Ok(Reply::Tracks(tracks))) => {
                 self.remember_tracks(&tracks);
@@ -1515,6 +1496,7 @@ impl App {
         self.update_daily_chain(now);
         self.update_shuffle_session(now);
         self.update_rows();
+        self.prefetch_upcoming_covers();
     }
 
     fn update_daily_chain(&mut self, now: Instant) {
@@ -1837,12 +1819,47 @@ impl App {
 
     fn update_art(&mut self) {
         let album_url = self.album_cover();
-        self.album.select(album_url.as_deref());
+        self.album.select(album_url.as_deref(), &self.covers);
         let playlist_url = self
             .playlist_context()
             .and_then(|list| non_empty_cover(list.cover.as_deref()))
             .map(str::to_owned);
-        self.playlist.select(playlist_url.as_deref());
+        self.playlist.select(playlist_url.as_deref(), &self.covers);
+        let overlay_url = self
+            .info_overlay
+            .as_ref()
+            .and_then(|overlay| self.resolve_track_cover(&overlay.track));
+        self.overlay_art
+            .select(overlay_url.as_deref(), &self.covers);
+    }
+
+    fn prefetch_upcoming_covers(&self) {
+        let start = self
+            .playback
+            .queue_index
+            .or_else(|| {
+                self.playback.track.as_ref().and_then(|current| {
+                    self.queue
+                        .iter()
+                        .position(|track| same_track(track, current))
+                })
+            })
+            .unwrap_or(0);
+        let mut seen_albums = HashSet::new();
+        let mut seen_urls = HashSet::new();
+        let current = self.playback.track.iter();
+        let upcoming = self.queue.iter().skip(start).take(4);
+        for track in current.chain(upcoming) {
+            if !track.album_id.is_empty() && !seen_albums.insert(track.album_id.as_str()) {
+                continue;
+            }
+            let Some(url) = self.resolve_track_cover(track) else {
+                continue;
+            };
+            if seen_urls.insert(url.clone()) {
+                let _ = self.covers.request(&url, false);
+            }
+        }
     }
 
     fn update_rows(&mut self) {
@@ -2448,6 +2465,7 @@ impl App {
             Action::ShiftQueue(delta) => self.shift_queue_selection(delta),
             Action::Back => {
                 if self.info_overlay.take().is_some() {
+                    self.update_art();
                     return;
                 }
                 if self.tab == HELP {
@@ -2844,6 +2862,7 @@ impl App {
 
     fn toggle_info_overlay(&mut self) {
         if self.info_overlay.take().is_some() {
+            self.update_art();
             return;
         }
         if matches!(self.tab, SEARCH | QUEUE | PLAYLISTS | ALBUMS)
@@ -2853,6 +2872,7 @@ impl App {
                 track,
                 source: self.selected_track_source(),
             });
+            self.update_art();
             return;
         }
         if let Some(track) = self.playback.track.clone() {
@@ -2861,6 +2881,7 @@ impl App {
                 |list| format!("Now Playing · {}", list.title),
             );
             self.info_overlay = Some(InfoOverlay { track, source });
+            self.update_art();
             return;
         }
         self.message = Some("No track selected".into());

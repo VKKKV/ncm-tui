@@ -43,6 +43,8 @@ pub struct View<'a> {
     pub lists_hint: Option<&'a str>,
     pub album_art: Option<&'a Art>,
     pub playlist_art: Option<&'a Art>,
+    pub album_loading: bool,
+    pub playlist_loading: bool,
     pub image_picker: Option<&'a Picker>,
     pub confirm_clear: bool,
     pub show_setup: bool,
