@@ -281,6 +281,10 @@ fn dispatch(app: &mut App, line: &str) -> Value {
                 };
                 app.action(Action::Back);
                 app.command("tab 5");
+                settle(app);
+                if index >= row_count(app) {
+                    return error("album index is out of range");
+                }
                 app.select(index);
                 app.action(Action::Add);
                 settle(app);
@@ -289,6 +293,10 @@ fn dispatch(app: &mut App, line: &str) -> Value {
                 match rest.trim().parse::<usize>() {
                     Ok(index) => {
                         app.command("tab 4");
+                        settle(app);
+                        if index >= row_count(app) {
+                            return error("playlist index is out of range");
+                        }
                         app.select(index);
                     }
                     Err(_) => {
@@ -312,6 +320,9 @@ fn dispatch(app: &mut App, line: &str) -> Value {
                 let Ok(index) = argument.parse::<usize>() else {
                     return error("usage: remove [index]");
                 };
+                if index >= queue_len(app) {
+                    return error("queue index is out of range");
+                }
                 app.select(index);
             }
             app.action(Action::Remove);
@@ -326,6 +337,10 @@ fn dispatch(app: &mut App, line: &str) -> Value {
             let (Ok(from), Ok(to)) = (from.parse::<usize>(), to.parse::<usize>()) else {
                 return error("usage: move <from> <to>");
             };
+            let len = queue_len(app);
+            if from >= len || to >= len {
+                return error("queue index is out of range");
+            }
             app.command("tab 3");
             app.select(from);
             app.action(Action::ShiftQueue(to as i32 - from as i32));
@@ -370,6 +385,9 @@ fn dispatch(app: &mut App, line: &str) -> Value {
             let Ok(index) = argument.parse::<usize>() else {
                 return error("usage: goto <zero-based-index>");
             };
+            if index >= row_count(app) {
+                return error("row index is out of range");
+            }
             app.action(Action::Goto(index));
             list(app)
         }
@@ -505,6 +523,14 @@ fn settle(app: &mut App) {
         }
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+fn queue_len(app: &App) -> usize {
+    app.view(Instant::now()).playback.queue_len.unwrap_or(0)
+}
+
+fn row_count(app: &App) -> usize {
+    app.view(Instant::now()).rows.len()
 }
 
 fn status(app: &App) -> Value {
