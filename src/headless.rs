@@ -209,6 +209,8 @@ fn dispatch(app: &mut App, line: &str) -> Value {
             | "albums"
             | "quit"
             | "refresh"
+            | "pause"
+            | "toggle",
     );
     if !app.is_ready() && !read_only {
         return error("backend is not ready; use status or refresh");
