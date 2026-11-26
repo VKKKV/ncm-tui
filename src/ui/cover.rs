@@ -17,7 +17,19 @@ pub(super) fn panel(
     seed: &str,
     picker: Option<&Picker>,
 ) {
-    let (heading, body) = take_rows(area, 1);
+    let max_height = (area.width / 2).saturating_add(1).min(18);
+    let image_height = area.height.saturating_sub(1).min(max_height);
+    if image_height < 3 || area.height < 4 {
+        return;
+    }
+    let height = image_height + 1;
+    let block = Rect::new(
+        area.x,
+        area.y + area.height.saturating_sub(height) / 2,
+        area.width,
+        height,
+    );
+    let (heading, body) = take_rows(block, 1);
     frame.render_widget(Line::styled(label, MUTED), heading);
     picture(frame, body, art, seed, picker);
 }
@@ -36,7 +48,12 @@ pub(super) fn picture(
         return;
     }
     let border = Block::default().borders(Borders::ALL).border_style(RULE);
-    let outer = Rect::new(area.x, area.y, width, height);
+    let outer = Rect::new(
+        area.x + area.width.saturating_sub(width) / 2,
+        area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    );
     let inner = border.inner(outer);
     frame.render_widget(border, outer);
 

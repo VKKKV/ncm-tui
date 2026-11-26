@@ -74,7 +74,18 @@ impl Art {
         let Some(state) = rendered.as_ref() else {
             return false;
         };
-        frame.render_widget(Image::new(&state.protocol), area);
+        let size = state.protocol.area();
+        let width = size.width.min(area.width);
+        let height = size.height.min(area.height);
+        frame.render_widget(
+            Image::new(&state.protocol),
+            Rect::new(
+                area.x + area.width.saturating_sub(width) / 2,
+                area.y + area.height.saturating_sub(height) / 2,
+                width,
+                height,
+            ),
+        );
         true
     }
 }
