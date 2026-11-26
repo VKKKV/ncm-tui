@@ -236,6 +236,7 @@ pub struct App {
     notices: [Option<String>; TAB_COUNT],
     list_errors: [Option<String>; 5],
     message: Option<String>,
+    last_error: Option<String>,
     known_songs: HashMap<String, Track>,
     last_played: Option<Track>,
     album: ArtSlot,
@@ -325,6 +326,7 @@ impl App {
             notices: Default::default(),
             list_errors: Default::default(),
             message: None,
+            last_error: None,
             known_songs: HashMap::new(),
             last_played: None,
             album: ArtSlot::new()?,
@@ -514,6 +516,14 @@ impl App {
 
     pub(crate) fn busy(&self) -> bool {
         self.in_flight || !self.jobs.is_empty()
+    }
+
+    pub(crate) fn clear_error(&mut self) {
+        self.last_error = None;
+    }
+
+    pub(crate) fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
     }
 
     pub(crate) fn select(&mut self, index: usize) {
@@ -1047,16 +1057,22 @@ impl App {
                 self.message = Some("Like updated".into());
             }
             (request, Err(error)) => self.failure(&request, generation, error, now),
-            _ => self.message = Some("Unexpected backend reply".into()),
+            _ => {
+                self.last_error = Some("Unexpected backend reply".into());
+                self.message = Some("Unexpected backend reply".into());
+            }
         }
     }
 
     fn failure(&mut self, request: &Request, generation: u64, error: Error, now: Instant) {
+        let text = error.to_string();
+        if !matches!(request, Request::State) {
+            self.last_error = Some(text.clone());
+        }
         if let Error::Setup(reason) = error {
             self.enter_setup(reason);
             return;
         }
-        let text = error.to_string();
         match request {
             Request::Probe => self.status = BackendStatus::Error(text),
             Request::State => {

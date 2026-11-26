@@ -213,7 +213,8 @@ fn dispatch(app: &mut App, line: &str) -> Value {
     if !app.is_ready() && !read_only {
         return error("backend is not ready; use status or refresh");
     }
-    match verb.as_str() {
+    app.clear_error();
+    let result = match verb.as_str() {
         "" => error("empty command"),
         "help" => help(),
         "status" => status(app),
@@ -386,6 +387,14 @@ fn dispatch(app: &mut App, line: &str) -> Value {
             json!({"ok": true, "command": "quit"})
         }
         _ => error("unknown command; use ctl help"),
+    };
+    finish(app, result)
+}
+
+fn finish(app: &App, value: Value) -> Value {
+    match app.last_error() {
+        Some(error) => json!({"ok": false, "error": error}),
+        None => value,
     }
 }
 
