@@ -43,6 +43,7 @@ enum ListEntry {
 struct Work {
     request: Request,
     generation: u64,
+    epoch: u64,
 }
 
 struct ShuffleSession {
@@ -232,6 +233,7 @@ pub struct App {
     playlist_query: String,
     last_jump: Option<String>,
     generation: u64,
+    epoch: u64,
     playlist_generation: u64,
     album_generation: u64,
     notices: [Option<String>; TAB_COUNT],
@@ -324,6 +326,7 @@ impl App {
             playlist_query: String::new(),
             last_jump: None,
             generation: 0,
+            epoch: 0,
             playlist_generation: 0,
             album_generation: 0,
             notices: Default::default(),
@@ -439,7 +442,9 @@ impl App {
         match self.recv.try_recv() {
             Ok((work, result)) => {
                 self.in_flight = false;
-                self.complete(work, result, now);
+                if work.epoch == self.epoch {
+                    self.complete(work, result, now);
+                }
                 dirty = true;
             }
             Err(mpsc::TryRecvError::Disconnected) => {
@@ -461,6 +466,7 @@ impl App {
                 .then_some(Work {
                     request: Request::State,
                     generation: 0,
+                    epoch: self.epoch,
                 })
             });
             if let Some(work) = work {
@@ -548,6 +554,7 @@ impl App {
     }
 
     fn enter_setup(&mut self, reason: String) {
+        self.epoch = self.epoch.wrapping_add(1);
         self.status = BackendStatus::Setup(reason);
         self.probed = false;
         self.desired_paused = None;
@@ -693,6 +700,7 @@ impl App {
         let work = Work {
             request,
             generation,
+            epoch: self.epoch,
         };
         if !optional(&work.request)
             && let Some(index) = self.jobs.iter().position(|job| optional(&job.request))
@@ -710,6 +718,7 @@ impl App {
         self.jobs.push_front(Work {
             request: Request::State,
             generation: 0,
+            epoch: self.epoch,
         });
     }
 
@@ -836,7 +845,7 @@ impl App {
                     album.cover = self.resolve_album_cover(&album, None);
                 }
                 if album.id.is_empty() {
-                    self.message = Some("Album ID unresolved; refreshing saved albums".into());
+                    self.message = Some("Album saved; refreshing saved albums".into());
                     self.enqueue(Request::SavedAlbums, 0);
                 } else {
                     if !self.saved_albums.iter().any(|saved| saved.id == album.id) {
@@ -1186,6 +1195,11 @@ impl App {
                     .track
                     .as_ref()
                     .is_some_and(|track| track.like_id() == id)
+                    && self.playback.liked == Some(*liked)
+                    && !self
+                        .jobs
+                        .iter()
+                        .any(|job| matches!(job.request, Request::Like(..)))
                 {
                     self.playback.liked = Some(!liked);
                 }
