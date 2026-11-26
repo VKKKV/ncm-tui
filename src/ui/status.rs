@@ -84,7 +84,8 @@ pub(super) fn bottom(frame: &mut Frame, area: Rect, view: &View<'_>) {
         .map_or_else(|| "–:––".into(), |t| time(t.duration));
     let position = format!("{index}/{length}");
     let raw_mode = clean(view.mode).to_ascii_uppercase();
-    let mode = format!("{raw_mode:<8}");
+    let mode_padding = " ".repeat(8usize.saturating_sub(raw_mode.chars().count()));
+    let mode_style = mode_style(&raw_mode);
     let pending = if view.pending { "·" } else { " " };
     let showcmd = format!("{:<8}", view.showcmd.as_deref().unwrap_or(""));
     let total_label = format!("{total:<5}");
@@ -105,7 +106,8 @@ pub(super) fn bottom(frame: &mut Frame, area: Rect, view: &View<'_>) {
         .find(|text| Span::raw(*text).width() <= available)
         .unwrap_or(&compact);
     let spans = vec![
-        Span::styled(mode, mode_style(&raw_mode)),
+        Span::styled(raw_mode, mode_style),
+        Span::raw(mode_padding),
         Span::styled(pending, MUTED),
         Span::styled(showcmd, MUTED),
         Span::styled(text.to_owned(), MUTED),
