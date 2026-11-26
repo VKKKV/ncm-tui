@@ -309,32 +309,87 @@ impl<'a> Help<'a> {
     }
 }
 
-// Preserve every displayable part of a path or binding at narrow widths.
-fn wrap_rows(lines: Vec<Line<'_>>, width: u16) -> Vec<Line<'_>> {
+// Prefer breaking at spaces or `·` so help lines do not split words mid-token;
+// fall back to hard wrapping to preserve every part of long paths or bindings.
+pub(super) fn wrap_rows(lines: Vec<Line<'_>>, width: u16) -> Vec<Line<'_>> {
     let mut rows = Vec::new();
     let width = usize::from(width);
     for line in lines {
+        if width == 0 {
+            rows.push(Line::styled(String::new(), line.style));
+            continue;
+        }
         if line.width() <= width {
             rows.push(line);
             continue;
         }
-        let mut text = String::new();
-        let mut cells = 0;
-        for grapheme in line.styled_graphemes(Style::default()) {
-            let size = Span::raw(grapheme.symbol).width();
-            if size > width {
-                continue;
+        let graphemes: Vec<(&str, usize)> = line
+            .styled_graphemes(Style::default())
+            .filter_map(|grapheme| {
+                let size = Span::raw(grapheme.symbol).width();
+                (size <= width).then_some((grapheme.symbol, size))
+            })
+            .collect();
+        let mut start = 0;
+        while start < graphemes.len() {
+            let mut end = start;
+            let mut cells = 0;
+            while end < graphemes.len() {
+                let size = graphemes[end].1;
+                if cells + size > width {
+                    break;
+                }
+                cells += size;
+                end += 1;
             }
-            if cells + size > width {
-                rows.push(Line::styled(std::mem::take(&mut text), line.style));
-                cells = 0;
+            if end == graphemes.len() {
+                rows.push(join_graphemes(&graphemes[start..end], line.style));
+                break;
             }
-            text.push_str(grapheme.symbol);
-            cells += size;
+            let (slice_end, next_start) = find_wrap_break(&graphemes, start, end);
+            rows.push(join_graphemes(&graphemes[start..slice_end], line.style));
+            start = next_start;
         }
-        rows.push(Line::styled(text, line.style));
     }
     rows
+}
+
+fn find_wrap_break(graphemes: &[(&str, usize)], start: usize, end: usize) -> (usize, usize) {
+    let skip_spaces = |mut idx: usize| {
+        while idx < graphemes.len() && graphemes[idx].0 == " " {
+            idx += 1;
+        }
+        idx
+    };
+    if graphemes[end].0 == " " {
+        let mut slice_end = end;
+        while slice_end > start && graphemes[slice_end - 1].0 == " " {
+            slice_end -= 1;
+        }
+        if slice_end > start {
+            return (slice_end, skip_spaces(end + 1));
+        }
+    }
+    for idx in (start + 1..=end).rev() {
+        let sym = graphemes[idx - 1].0;
+        if sym == " " {
+            let mut slice_end = idx - 1;
+            while slice_end > start && graphemes[slice_end - 1].0 == " " {
+                slice_end -= 1;
+            }
+            if slice_end > start {
+                return (slice_end, skip_spaces(idx));
+            }
+        } else if sym == "·" {
+            return (idx, skip_spaces(idx));
+        }
+    }
+    (end, end)
+}
+
+fn join_graphemes(graphemes: &[(&str, usize)], style: Style) -> Line<'static> {
+    let text: String = graphemes.iter().map(|(sym, _)| *sym).collect();
+    Line::styled(text, style)
 }
 
 fn render_commands(frame: &mut Frame, area: Rect) {

@@ -350,6 +350,14 @@ fn help_with_defaults_shows_no_config_and_keeps_narrow_setup_visible() {
     let narrow = help_rows(80, 24, &mut view);
     assert!(narrow.iter().any(|row| row.starts_with("TABS")));
     assert!(narrow.iter().any(|row| row.trim_end() == SETUP_COMMANDS[0]));
+    assert!(
+        !narrow.iter().any(|row| row.trim_end().ends_with("F a")),
+        "80-col help wrapped mid-word: {narrow:?}"
+    );
+    assert!(
+        narrow.iter().any(|row| row.trim_end() == "album"),
+        "expected 'album' intact on wrapped line: {narrow:?}"
+    );
 }
 
 #[test]
@@ -688,4 +696,35 @@ fn queue_current_marker_keeps_fixed_title_and_detail_columns() {
             }
         }
     }
+}
+
+#[test]
+fn help_wrap_prefers_spaces_and_separators_before_hard_break() {
+    use ratatui::text::Line;
+
+    let lines = vec![
+        Line::raw("LISTS   d daily · u favorites · r refresh · f like · F album"),
+        Line::raw("alpha·beta·gamma"),
+        Line::raw("superlongunbrokenidentifier"),
+    ];
+    let wrapped: Vec<String> = super::lists::wrap_rows(lines, 12)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect();
+    assert_eq!(
+        wrapped,
+        vec![
+            "LISTS   d",
+            "daily · u",
+            "favorites ·",
+            "r refresh ·",
+            "f like · F",
+            "album",
+            "alpha·beta·",
+            "gamma",
+            "superlongunb",
+            "rokenidentif",
+            "ier",
+        ]
+    );
 }
