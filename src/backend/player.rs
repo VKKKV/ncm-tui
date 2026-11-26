@@ -40,6 +40,7 @@ pub struct AudioState {
 
 pub trait Audio: Send {
     fn play(&mut self, url: &str, start: f64) -> Result<(), Error>;
+    fn load(&mut self, url: &str, start: f64, paused: bool) -> Result<(), Error>;
     fn pause(&mut self) -> Result<(), Error>;
     fn resume(&mut self) -> Result<(), Error>;
     fn seek(&mut self, seconds: f64) -> Result<(), Error>;
@@ -251,12 +252,30 @@ impl Mpv {
 
 impl Audio for Mpv {
     fn play(&mut self, url: &str, start: f64) -> Result<(), Error> {
+        self.load(url, start, false)
+    }
+
+    fn load(&mut self, url: &str, start: f64, paused: bool) -> Result<(), Error> {
+        self.command(vec![json!("set_property"), json!("pause"), json!(paused)])?;
+        if start > 0.0 {
+            let start_arg = format!("{start:.3}");
+            match self.command(vec![
+                json!("loadfile"),
+                json!(url),
+                json!("replace"),
+                json!(-1),
+                json!({"start": start_arg}),
+            ]) {
+                Ok(_) => return Ok(()),
+                Err(Error::Exit(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
         self.command(vec![json!("loadfile"), json!(url)])
             .map_err(|error| match error {
                 Error::Exit(message) => Error::Exit(format!("mpv loadfile: {message}")),
                 other => other,
             })?;
-        self.command(vec![json!("set_property"), json!("pause"), json!(false)])?;
         if start > 0.0 {
             self.command(vec![json!("seek"), json!(start), json!("absolute")])?;
         }

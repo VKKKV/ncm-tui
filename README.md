@@ -13,6 +13,7 @@ Node.js，也不需要官方开放平台 API key。
 cargo build --release
 ./target/release/ncm-tui --login
 ./target/release/ncm-tui
+./target/release/ncm-tui --no-resume  # 忽略上次保存的播放队列
 ./target/release/ncm-tui --headless   # 无 TUI，见“无头模式”
 ```
 
@@ -156,10 +157,13 @@ ncm-tui ctl open
 
 ## 播放规则
 
-每个本地日历日第一次启动时，强制按顺序播放日推：重建队列，从第一首开始。最后一
+每个本地日历日第一次启动时，若没有可恢复的上次会话队列，则按顺序播放日推：重建队列，从第一首开始。最后一
 首日推结束后，切换到“喜欢的音乐”歌单并随机播放。当天标记位于
 `$XDG_STATE_HOME/ncm-tui/last-daily`（默认
 `~/.local/state/ncm-tui/last-daily`），属于运行状态，不是用户配置。
+
+退出时会将当前队列、曲目序号、播放进度、音量与歌单来源原子写入
+`$XDG_STATE_HOME/ncm-tui/session.json`（不保存 cookie 或音频直链）。下次启动时若存在有效会话，默认以暂停状态恢复（提示 `Resumed last session · Space to play`），按 `Space` 继续播放；传入 `--no-resume` 可跳过恢复。
 
 | 来源       | 模式                         |
 | ---------- | ---------------------------- |

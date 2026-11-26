@@ -3,6 +3,7 @@ pub mod ncm_api;
 pub(crate) mod player;
 
 use crate::model::{Album, BackendStatus, Lyric, Playback, Playlist, Track};
+use crate::session::Session;
 use std::{collections::HashSet, fmt, io};
 
 #[derive(Debug, Clone)]
@@ -40,6 +41,7 @@ pub enum Request {
     Like(String, bool),
     ToggleLike(String),
     LikedIds,
+    RestoreSession(Session),
 }
 
 #[derive(Debug, Clone)]

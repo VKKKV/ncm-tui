@@ -8,6 +8,7 @@ mod headless;
 mod input;
 mod keymap;
 mod model;
+mod session;
 mod ui;
 mod vim_config;
 
@@ -33,11 +34,12 @@ use crossterm::{
 use ratatui::{Terminal, backend::CrosstermBackend};
 use ratatui_image::picker::{Picker, ProtocolType};
 
-const USAGE: &str = "Usage: ncm-tui [--login] [--import-session <path>] [--headless]\n\
+const USAGE: &str = "Usage: ncm-tui [--login] [--import-session <path>] [--headless] [--no-resume]\n\
        ncm-tui ctl <command>\n\
     --login                  scan a NetEase QR code and save the session cookie.\n\
     --import-session <path>  import a CNMPlayer TOML session or a plain cookie file.\n\
     --headless, --daemon     run without a TUI and listen on the control socket.\n\
+    --no-resume              start without restoring the previous queue.\n\
     ctl <command>            control a running headless instance and print JSON.\n\
     ctl help                 list headless commands.";
 
@@ -46,6 +48,7 @@ struct Args {
     login: bool,
     import_session: Option<OsString>,
     headless: bool,
+    no_resume: bool,
     ctl: Option<Vec<String>>,
 }
 
@@ -57,6 +60,7 @@ impl Args {
             match arg.to_str() {
                 Some("--login") => options.login = true,
                 Some("--headless" | "--daemon") => options.headless = true,
+                Some("--no-resume") => options.no_resume = true,
                 Some("ctl") => {
                     let command: Vec<String> =
                         args.map(|arg| arg.to_string_lossy().into_owned()).collect();
@@ -270,6 +274,9 @@ fn main() -> std::process::ExitCode {
             }
         };
         app.disable_daily_autoplay();
+        if options.no_resume {
+            app.disable_resume();
+        }
         return match headless::run(app) {
             Ok(()) => std::process::ExitCode::SUCCESS,
             Err(error) => {
@@ -293,6 +300,9 @@ fn main() -> std::process::ExitCode {
         let picker = image_picker();
         screen.clear_images = picker.protocol_type() == ProtocolType::Kitty;
         let mut app = App::with_factory(backend, Some(factory), keymap)?;
+        if options.no_resume {
+            app.disable_resume();
+        }
         app.set_image_picker(picker);
         run(&mut terminal, app)
     })();

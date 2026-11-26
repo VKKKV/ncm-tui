@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     io,
+    path::PathBuf,
     sync::{Arc, mpsc},
     thread,
     time::{Duration, Instant},
@@ -17,10 +18,12 @@ use crate::{
     input::{Action, Input},
     keymap::Keymap,
     model::{Album, BackendStatus, Lyric, Playback, Playlist, Track},
+    session::{self, Session},
     ui::{self, FocusedTrack, Row, TrackOverlay, View},
 };
 
 const POLL: Duration = Duration::from_millis(1750);
+const SESSION_DEBOUNCE: Duration = Duration::from_secs(2);
 const SPINNER_DELAY: Duration = Duration::from_millis(250);
 const SPINNER_STEP: Duration = Duration::from_millis(100);
 const SPINNER_FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
@@ -197,6 +200,14 @@ pub struct App {
     daily_gate: DailyGate,
     daily_autoplay: bool,
     daily_autoplay_done: bool,
+    session_path: PathBuf,
+    resume_enabled: bool,
+    pending_restore: Option<Session>,
+    session_ready: bool,
+    session_superseded: bool,
+    session_save_at: Option<Instant>,
+    session_notice: Option<String>,
+    last_saved_session: Option<Session>,
     flow: PlaybackFlow,
     flow_ticket: u64,
     playlist_source: Option<Playlist>,
@@ -270,6 +281,13 @@ impl App {
     ) -> io::Result<Self> {
         let (send, recv, worker) = spawn_worker(backend)?;
         let now = Instant::now();
+        let session_path = session::path();
+        let (pending_restore, session_notice, last_saved_session) =
+            match session::load(&session_path) {
+                Ok(Some(session)) => (Some(session.clone()), None, Some(session)),
+                Ok(None) => (None, None, None),
+                Err(error) => (None, Some(error), None),
+            };
         let mut app = Self {
             tab: 0,
             rail: 0,
@@ -298,6 +316,14 @@ impl App {
             daily_gate: DailyGate::from_env(),
             daily_autoplay: true,
             daily_autoplay_done: false,
+            session_path,
+            resume_enabled: true,
+            pending_restore,
+            session_ready: false,
+            session_superseded: false,
+            session_save_at: None,
+            session_notice,
+            last_saved_session,
             flow: PlaybackFlow::Idle,
             flow_ticket: 0,
             playlist_source: None,
@@ -561,6 +587,9 @@ impl App {
             self.spinner_frame = next_frame;
             dirty = true;
         }
+        if self.session_ready && self.session_save_at.is_some_and(|save_at| now >= save_at) {
+            self.flush_session(now);
+        }
         dirty
     }
 
@@ -610,6 +639,12 @@ impl App {
         self.daily_autoplay = false;
     }
 
+    pub(crate) fn disable_resume(&mut self) {
+        self.resume_enabled = false;
+        self.pending_restore = None;
+        self.session_notice = None;
+    }
+
     pub(crate) fn busy(&self) -> bool {
         self.in_flight || !self.jobs.is_empty()
     }
@@ -638,6 +673,8 @@ impl App {
         self.epoch = self.epoch.wrapping_add(1);
         self.status = BackendStatus::Setup(reason);
         self.probed = false;
+        self.session_ready = false;
+        self.session_save_at = None;
         self.desired_paused = None;
         self.activity_since = None;
         self.spinner_frame = None;
@@ -758,6 +795,7 @@ impl App {
             Request::Probe
             | Request::State
             | Request::LikedIds
+            | Request::RestoreSession(_)
             | Request::Search(_)
             | Request::SearchPlaylist(_)
             | Request::Queue
@@ -773,6 +811,24 @@ impl App {
                     .retain(|job| std::mem::discriminant(&job.request) != kind);
             }
             _ => {}
+        }
+        if matches!(
+            request,
+            Request::Play(_)
+                | Request::StartDaily(_)
+                | Request::StartPlaylist(_)
+                | Request::StartAlbum(_)
+                | Request::PlayStandalone(_)
+                | Request::Add(_)
+                | Request::Clear
+                | Request::AppendPlaylist(_)
+                | Request::AppendAlbum(_)
+        ) {
+            self.session_superseded = true;
+            self.pending_restore = None;
+            self.session_ready = true;
+            self.jobs
+                .retain(|job| !matches!(job.request, Request::RestoreSession(_)));
         }
         if self.jobs.len() >= MAX_PENDING {
             self.message = Some("Backend busy. Try again shortly.".into());
@@ -836,13 +892,43 @@ impl App {
                     self.status = status;
                     self.probed = true;
                     self.setup = false;
+                    if self.resume_enabled
+                        && !self.session_superseded
+                        && let Some(session) = self.pending_restore.take()
+                    {
+                        self.daily_autoplay_done = true;
+                        self.enqueue(RestoreSession(session), 0);
+                    } else {
+                        self.session_ready = true;
+                        if let Some(msg) = self.session_notice.take() {
+                            self.message = Some(msg);
+                        }
+                        self.maybe_autoplay_daily();
+                    }
                     self.refresh_state();
                     self.enqueue(Queue, 0);
                     self.enqueue(LikedIds, 0);
                     if matches!(self.tab, PLAYLISTS | ALBUMS) {
                         self.load_lists();
                     }
-                    self.maybe_autoplay_daily();
+                }
+            }
+            (RestoreSession(session), Ok(Reply::State(state))) => {
+                if !self.session_superseded {
+                    self.queue = session.queue;
+                    self.playlist_source = session.playlist_source;
+                    self.session_ready = true;
+                    let tracks = self.queue.clone();
+                    self.remember_tracks(&tracks);
+                    self.update_playback(state, now);
+                    self.update_rows();
+                    self.prefetch_upcoming_covers();
+                    self.session_save_at = None;
+                    self.message = Some(if self.playback.track.is_some() {
+                        "Resumed last session · Space to play".into()
+                    } else {
+                        "Resumed last queue".into()
+                    });
                 }
             }
             (State, Ok(Reply::State(state))) => self.update_playback(state, now),
@@ -853,11 +939,20 @@ impl App {
                 self.update_rows();
             }
             (Queue, Ok(Reply::Tracks(tracks))) => {
+                let changed = self.queue.len() != tracks.len()
+                    || self
+                        .queue
+                        .iter()
+                        .zip(&tracks)
+                        .any(|(left, right)| !same_track(left, right));
                 self.remember_tracks(&tracks);
                 self.queue = tracks;
                 self.notices[QUEUE] = None;
                 self.update_rows();
                 self.prefetch_upcoming_covers();
+                if changed {
+                    self.mark_session_dirty(now);
+                }
             }
             (PlaylistTracks(_), Ok(Reply::Tracks(tracks))) => {
                 self.remember_tracks(&tracks);
@@ -1242,6 +1337,12 @@ impl App {
         }
         match request {
             Request::Probe => self.status = BackendStatus::Error(text),
+            Request::RestoreSession(_) => {
+                self.session_ready = true;
+                self.enqueue(Request::Queue, 0);
+                self.refresh_state();
+                self.message = Some(format!("Session resume failed: {text}"));
+            }
             Request::State => {
                 let transient = matches!(
                     &error,
@@ -1490,6 +1591,8 @@ impl App {
                 self.apply_liked_id(track.like_id(), liked);
             }
         }
+        let changed_index = self.playback.queue_index != playback.queue_index;
+        let changed_volume = self.playback.volume != playback.volume;
         self.playback = playback;
         self.sampled = now;
         self.observe_progress(now);
@@ -1497,6 +1600,9 @@ impl App {
         self.update_shuffle_session(now);
         self.update_rows();
         self.prefetch_upcoming_covers();
+        if changed_track || changed_index || changed_volume {
+            self.mark_session_dirty(now);
+        }
     }
 
     fn update_daily_chain(&mut self, now: Instant) {
@@ -1674,6 +1780,7 @@ impl App {
         if self.playlist_source != playlist {
             self.playlist_source = playlist;
             self.update_rows();
+            self.mark_session_dirty(Instant::now());
         }
     }
 
@@ -1955,6 +2062,7 @@ impl App {
     fn maybe_autoplay_daily(&mut self) {
         if !self.daily_autoplay
             || self.daily_autoplay_done
+            || self.pending_restore.is_some()
             || !self.daily_gate.should_play()
             || !matches!(self.status, BackendStatus::Ready)
         {
@@ -2367,7 +2475,7 @@ impl App {
         }
         match action {
             Action::None => {}
-            Action::Quit => self.quit = true,
+            Action::Quit => self.quit_app(),
             Action::Tab(tab) if tab < TAB_COUNT => self.switch_tab(tab),
             Action::Tab(_) => {}
             Action::Cycle(delta) => self.switch_tab(
@@ -2599,6 +2707,7 @@ impl App {
         let value = value.clamp(0, 100) as u8;
         self.desired_volume = Some(value);
         self.enqueue(Request::Volume(value), 0);
+        self.mark_session_dirty(Instant::now());
     }
 
     fn finish_volume(&mut self) {
@@ -2648,6 +2757,7 @@ impl App {
             self.playback.position = seconds;
             self.sampled = Instant::now();
             self.enqueue(Request::Seek(seconds), 0);
+            self.mark_session_dirty(self.sampled);
         } else {
             self.message = Some("Seek needs seconds".into());
         }
@@ -3043,7 +3153,7 @@ impl App {
         let arg = arg.trim();
         match verb {
             "" => {}
-            "q" | "quit" | "qa" | "qall" => self.quit = true,
+            "q" | "quit" | "qa" | "qall" => self.quit_app(),
             "tab" => match arg.parse::<usize>() {
                 Ok(n @ 1..=6) => self.switch_tab(n - 1),
                 _ => self.message = Some("Usage: :tab 1–6".into()),
@@ -3155,10 +3265,59 @@ impl App {
             _ => self.message = Some(format!("Unknown or incomplete command: :{verb}")),
         }
     }
+
+    fn quit_app(&mut self) {
+        self.flush_session(Instant::now());
+        self.quit = true;
+    }
+
+    fn mark_session_dirty(&mut self, now: Instant) {
+        if self.session_ready {
+            self.session_save_at.get_or_insert(now + SESSION_DEBOUNCE);
+        }
+    }
+
+    fn session_snapshot(&self, now: Instant) -> Session {
+        let index = self
+            .playback
+            .queue_index
+            .filter(|&index| index < self.queue.len());
+        let position = if self.playback.track.is_some() && index.is_some() {
+            self.position(now)
+        } else {
+            0.0
+        };
+        Session {
+            version: session::VERSION,
+            queue: self.queue.clone(),
+            index,
+            position,
+            volume: self.desired_volume.unwrap_or(self.playback.volume).min(100),
+            playlist_source: self.playlist_source.clone(),
+        }
+    }
+
+    fn flush_session(&mut self, now: Instant) {
+        self.session_save_at = None;
+        if !self.session_ready {
+            return;
+        }
+        let snapshot = self.session_snapshot(now);
+        if snapshot.queue.is_empty() && self.last_saved_session.is_none() {
+            return;
+        }
+        if self.last_saved_session.as_ref() == Some(&snapshot) {
+            return;
+        }
+        if session::save(&self.session_path, &snapshot).is_ok() {
+            self.last_saved_session = Some(snapshot);
+        }
+    }
 }
 
 impl Drop for App {
     fn drop(&mut self) {
+        self.flush_session(Instant::now());
         self.send.take();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();

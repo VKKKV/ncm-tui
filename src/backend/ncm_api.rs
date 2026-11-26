@@ -18,6 +18,7 @@ use super::{
     player::{Audio, Mpv},
 };
 use crate::model::{Album, BackendStatus, Playback, Playlist, Track};
+use crate::session::Session;
 
 const API_TIMEOUT: Duration = Duration::from_secs(20);
 const LOAD_GRACE: Duration = Duration::from_secs(2);
@@ -314,6 +315,7 @@ pub struct NcmApi {
     liked: HashSet<String>,
     liked_loaded: bool,
     loaded_at: Option<Instant>,
+    pending_position: Option<f64>,
 }
 
 impl NcmApi {
@@ -332,6 +334,7 @@ impl NcmApi {
             liked: HashSet::new(),
             liked_loaded: false,
             loaded_at: None,
+            pending_position: None,
         })
     }
 
@@ -352,7 +355,7 @@ impl NcmApi {
         Ok(BackendStatus::Ready)
     }
 
-    fn load_track(&mut self, track: &Track) -> Result<(), Error> {
+    fn resolve_stream_url(&mut self, track: &Track) -> Result<String, Error> {
         if !track.playable || track.like_id().is_empty() {
             return Err(Error::InvalidRequest("This track is unavailable".into()));
         }
@@ -361,7 +364,11 @@ impl NcmApi {
         if url.is_none() && !track.id.is_empty() && primary != track.id {
             url = self.api.stream_url(&track.id)?;
         }
-        let url = url.ok_or_else(|| Error::InvalidResponse("No playback URL".into()))?;
+        url.ok_or_else(|| Error::InvalidResponse("No playback URL".into()))
+    }
+
+    fn load_track(&mut self, track: &Track) -> Result<(), Error> {
+        let url = self.resolve_stream_url(track)?;
         self.player.play(&url, 0.0)
     }
 
@@ -374,6 +381,7 @@ impl NcmApi {
         self.load_track(&track)?;
         self.index = Some(index);
         self.loaded_at = Some(Instant::now());
+        self.pending_position = None;
         Ok(())
     }
 
@@ -392,6 +400,7 @@ impl NcmApi {
                     self.queue = queue;
                     self.index = Some(index);
                     self.loaded_at = Some(Instant::now());
+                    self.pending_position = None;
                     return Ok(());
                 }
                 Err(error @ (Error::InvalidRequest(_) | Error::InvalidResponse(_))) => {
@@ -401,6 +410,27 @@ impl NcmApi {
             }
         }
         Err(last_error.unwrap_or_else(|| Error::InvalidResponse("No playable tracks".into())))
+    }
+
+    fn restore_session(&mut self, session: &Session) -> Result<Playback, Error> {
+        self.player.set_volume(session.volume.min(100))?;
+        self.queue = session.queue.clone();
+        self.index = session.index.filter(|&index| index < self.queue.len());
+        self.loaded_at = None;
+        self.pending_position = None;
+        if let Some(index) = self.index {
+            let track = self.queue[index].clone();
+            let url = self.resolve_stream_url(&track)?;
+            let start = if session.position.is_finite() && session.position > 0.0 {
+                session.position
+            } else {
+                0.0
+            };
+            self.player.load(&url, start, true)?;
+            self.loaded_at = Some(Instant::now());
+            self.pending_position = (start > 0.0).then_some(start);
+        }
+        self.state()
     }
 
     fn next_index(&self) -> Option<usize> {
@@ -444,9 +474,24 @@ impl NcmApi {
                 self.loaded_at = None;
             }
         }
+        let raw_position = match self.pending_position {
+            Some(pos)
+                if !audio.playing
+                    && !audio.idle
+                    && audio.position < 0.5
+                    && self.current().is_some() =>
+            {
+                pos
+            }
+            Some(_) => {
+                self.pending_position = None;
+                audio.position
+            }
+            None => audio.position,
+        };
         let position = audio
             .duration
-            .map_or(audio.position, |duration| audio.position.min(duration));
+            .map_or(raw_position, |duration| raw_position.min(duration));
         let liked = self
             .liked_loaded
             .then(|| {
@@ -654,6 +699,7 @@ impl Backend for NcmApi {
                     self.index = Some(self.queue.len() - 1);
                 }
                 self.loaded_at = Some(Instant::now());
+                self.pending_position = None;
                 Ok(Reply::Ack)
             }
             AlbumTracks(album) => self.load_album_tracks(album).map(Reply::Tracks),
@@ -674,6 +720,7 @@ impl Backend for NcmApi {
                     self.queue.push(track.clone());
                     self.index = Some(self.queue.len() - 1);
                     self.loaded_at = Some(Instant::now());
+                    self.pending_position = None;
                 }
                 Ok(Reply::Ack)
             }
@@ -704,6 +751,7 @@ impl Backend for NcmApi {
                         } else {
                             self.index = None;
                             self.loaded_at = None;
+                            self.pending_position = None;
                             self.player.stop()?;
                         }
                     }
@@ -744,6 +792,7 @@ impl Backend for NcmApi {
                 Ok(Reply::Ack)
             }
             Next(count) => {
+                self.pending_position = None;
                 for _ in 0..(*count).max(1) {
                     let Some(index) = self.next_index() else {
                         break;
@@ -759,6 +808,7 @@ impl Backend for NcmApi {
                 Ok(Reply::Ack)
             }
             Prev(count) => {
+                self.pending_position = None;
                 for _ in 0..(*count).max(1) {
                     let Some(index) = self.index.and_then(|index| index.checked_sub(1)) else {
                         break;
@@ -773,6 +823,7 @@ impl Backend for NcmApi {
                         "Seek position must be a nonnegative number of seconds".into(),
                     ));
                 }
+                self.pending_position = None;
                 if self.current().is_some() {
                     self.player.seek(*seconds)?;
                 }
@@ -787,8 +838,10 @@ impl Backend for NcmApi {
                 self.queue.clear();
                 self.index = None;
                 self.loaded_at = None;
+                self.pending_position = None;
                 Ok(Reply::Ack)
             }
+            RestoreSession(session) => self.restore_session(session).map(Reply::State),
         }
     }
 }
