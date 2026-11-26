@@ -137,20 +137,43 @@ impl LiveApi {
     }
 }
 
+fn classify_probe(
+    result: Result<
+        Result<ncm_api_rs::ApiResponse, ncm_api_rs::NcmError>,
+        tokio::time::error::Elapsed,
+    >,
+) -> Result<Option<String>, Error> {
+    match result {
+        Ok(Ok(response)) => match response.body.get("code").and_then(Value::as_i64) {
+            Some(301) => Ok(None),
+            Some(code) if code != 200 => {
+                Err(Error::InvalidResponse(format!("API error (code={code})")))
+            }
+            _ => Ok(user_id(&response.body).map(|id| id.to_string())),
+        },
+        Ok(Err(ncm_api_rs::NcmError::AuthRequired(_))) => Ok(None),
+        Ok(Err(ncm_api_rs::NcmError::Timeout(_))) | Err(_) => {
+            Err(Error::Timeout("ncm-api".to_owned()))
+        }
+        Ok(Err(error)) => Err(Error::InvalidResponse(error.to_string())),
+    }
+}
+
 impl MusicApi for LiveApi {
     fn has_cookie(&self) -> bool {
         self.cookie.is_some()
     }
 
     fn register_anonymous(&mut self) -> Result<(), Error> {
-        // A stale or invalid session cookie would keep an anonymous token from
-        // being used. Start from a clean client before registering the device.
-        self.client = create_client(None);
-        self.cookie = None;
-        let response = self.call(self.client.register_anonimous(&Query::new()))?;
+        // Build and register an anonymous client before replacing the active
+        // client/cookie so a failed startup probe does not discard the saved session.
+        let mut client = create_client(None);
+        let response = self.call(client.register_anonimous(&Query::new()))?;
         if let Some(token) = cookie_value(&response.cookie, "MUSIC_A") {
-            self.client.set_anonymous_token(token);
+            client.set_anonymous_token(token);
         }
+        self.client = client;
+        self.cookie = None;
         Ok(())
     }
 
@@ -158,11 +181,12 @@ impl MusicApi for LiveApi {
         if !self.has_cookie() {
             return Ok(None);
         }
-        let response = match self.call(self.client.user_account(&Query::new())) {
-            Ok(response) => response,
-            Err(_) => return Ok(None),
-        };
-        Ok(user_id(&response.body).map(|id| id.to_string()))
+        let query = Query::new();
+        let future = self.client.user_account(&query);
+        let outcome = self
+            .runtime
+            .block_on(async move { timeout(API_TIMEOUT, future).await });
+        classify_probe(outcome)
     }
 
     fn search(&mut self, query: &str, catalog: Catalog) -> Result<Value, Error> {
@@ -280,8 +304,6 @@ pub struct NcmApi {
     player: Box<dyn Audio>,
     queue: Vec<Track>,
     index: Option<usize>,
-    current: Option<Track>,
-    volume: u8,
     user_id: Option<String>,
     loaded_at: Option<Instant>,
 }
@@ -298,8 +320,6 @@ impl NcmApi {
             player: Box::new(Mpv::new()),
             queue: Vec::new(),
             index: None,
-            current: None,
-            volume: 100,
             user_id: None,
             loaded_at: None,
         })
@@ -312,11 +332,13 @@ impl NcmApi {
             player,
             queue: Vec::new(),
             index: None,
-            current: None,
-            volume: 100,
             user_id: None,
             loaded_at: None,
         }
+    }
+
+    fn current(&self) -> Option<&Track> {
+        self.index.and_then(|index| self.queue.get(index))
     }
 
     fn probe(&mut self) -> Result<BackendStatus, Error> {
@@ -327,12 +349,7 @@ impl NcmApi {
         Ok(BackendStatus::Ready)
     }
 
-    fn play_index(&mut self, index: usize) -> Result<(), Error> {
-        let track = self
-            .queue
-            .get(index)
-            .ok_or_else(|| Error::InvalidRequest("Queue index is out of range".into()))?
-            .clone();
+    fn load_track(&mut self, track: &Track) -> Result<(), Error> {
         if !track.playable || track.id.is_empty() {
             return Err(Error::InvalidRequest("This track is unavailable".into()));
         }
@@ -340,24 +357,34 @@ impl NcmApi {
             .api
             .stream_url(&track.id)?
             .ok_or_else(|| Error::InvalidResponse("No playback URL".into()))?;
-        self.player.play(&url, 0.0)?;
+        self.player.play(&url, 0.0)
+    }
+
+    fn play_index(&mut self, index: usize) -> Result<(), Error> {
+        let track = self
+            .queue
+            .get(index)
+            .ok_or_else(|| Error::InvalidRequest("Queue index is out of range".into()))?
+            .clone();
+        self.load_track(&track)?;
         self.index = Some(index);
-        self.current = Some(track);
         self.loaded_at = Some(Instant::now());
         Ok(())
     }
 
     fn start_queue(&mut self, tracks: Vec<Track>) -> Result<(), Error> {
-        self.queue = tracks
+        let queue: Vec<_> = tracks
             .into_iter()
             .filter(|track| track.playable && !track.id.is_empty())
             .collect();
-        if self.queue.is_empty() {
+        let Some(first) = queue.first() else {
             return Err(Error::InvalidResponse("No playable tracks".into()));
-        }
-        self.index = None;
-        self.current = None;
-        self.play_index(0)
+        };
+        self.load_track(first)?;
+        self.queue = queue;
+        self.index = Some(0);
+        self.loaded_at = Some(Instant::now());
+        Ok(())
     }
 
     fn next_index(&self) -> Option<usize> {
@@ -366,26 +393,38 @@ impl NcmApi {
     }
 
     fn state(&mut self) -> Result<Playback, Error> {
-        let audio = self.player.state()?;
+        let mut audio = self.player.state()?;
         if audio.idle
-            && self.current.is_some()
+            && self.current().is_some()
             && self
                 .loaded_at
                 .is_some_and(|loaded| loaded.elapsed() >= LOAD_GRACE)
-            && let Some(next) = self.next_index()
         {
-            self.play_index(next)?;
+            let mut advanced = false;
+            while let Some(next) = self.next_index() {
+                match self.play_index(next) {
+                    Ok(()) => {
+                        advanced = true;
+                        break;
+                    }
+                    Err(Error::InvalidRequest(_) | Error::InvalidResponse(_)) => {
+                        self.index = Some(next);
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            if advanced {
+                audio = self.player.state()?;
+            } else {
+                self.index = None;
+                self.loaded_at = None;
+            }
         }
-        let audio = if self.current.is_some() {
-            self.player.state()?
-        } else {
-            audio
-        };
         let position = audio
             .duration
             .map_or(audio.position, |duration| audio.position.min(duration));
         Ok(Playback {
-            track: self.current.clone(),
+            track: self.current().cloned(),
             playing: audio.playing,
             position,
             volume: audio.volume,
@@ -443,8 +482,7 @@ impl Backend for NcmApi {
                 json::tracks(&self.api.search(query, Catalog::Songs)?).map(Reply::Tracks)
             }
             SearchPlaylist(query) => {
-                json::playlists(&self.api.search(query, Catalog::Playlists)?, false, false)
-                    .map(Reply::Playlists)
+                json::playlists(&self.api.search(query, Catalog::Playlists)?).map(Reply::Playlists)
             }
             Daily => json::tracks(&self.api.daily()?).map(Reply::Tracks),
             Favorites => {
@@ -461,7 +499,7 @@ impl Backend for NcmApi {
                 let Some(uid) = self.user_id.as_deref() else {
                     return Ok(Reply::Playlists(Vec::new()));
                 };
-                json::playlists(&self.api.playlists(uid)?, false, false).map(Reply::Playlists)
+                json::playlists(&self.api.playlists(uid)?).map(Reply::Playlists)
             }
             SavedAlbums => {
                 if self.user_id.is_none() {
@@ -493,10 +531,11 @@ impl Backend for NcmApi {
                 }
             }
             PlayStandalone(track) => {
+                self.load_track(track)?;
                 self.queue = vec![track.clone()];
-                self.index = None;
-                self.current = None;
-                self.play_index(0).map(|()| Reply::Ack)
+                self.index = Some(0);
+                self.loaded_at = Some(Instant::now());
+                Ok(Reply::Ack)
             }
             AlbumTracks(album) => {
                 let album = self.resolve_album(album)?;
@@ -515,8 +554,10 @@ impl Backend for NcmApi {
                 if let Some(index) = self.queue.iter().position(|queued| queued.id == track.id) {
                     self.play_index(index)?;
                 } else {
+                    self.load_track(track)?;
                     self.queue.push(track.clone());
-                    self.play_index(self.queue.len() - 1)?;
+                    self.index = Some(self.queue.len() - 1);
+                    self.loaded_at = Some(Instant::now());
                 }
                 Ok(Reply::Ack)
             }
@@ -527,8 +568,18 @@ impl Backend for NcmApi {
                 self.queue.push(track.clone());
                 Ok(Reply::Ack)
             }
-            Pause => self.player.pause().map(|()| Reply::Ack),
-            Resume => self.player.resume().map(|()| Reply::Ack),
+            Pause => {
+                if self.current().is_some() {
+                    self.player.pause()?;
+                }
+                Ok(Reply::Ack)
+            }
+            Resume => {
+                if self.current().is_some() {
+                    self.player.resume()?;
+                }
+                Ok(Reply::Ack)
+            }
             Next => {
                 if let Some(index) = self.next_index() {
                     self.play_index(index)?;
@@ -547,17 +598,20 @@ impl Backend for NcmApi {
                         "Seek position must be a nonnegative number of seconds".into(),
                     ));
                 }
-                self.player.seek(*seconds).map(|()| Reply::Ack)
+                if self.current().is_some() {
+                    self.player.seek(*seconds)?;
+                }
+                Ok(Reply::Ack)
             }
-            Volume(volume) => {
-                self.volume = (*volume).min(100);
-                self.player.set_volume(self.volume).map(|()| Reply::Ack)
-            }
+            Volume(volume) => self
+                .player
+                .set_volume((*volume).min(100))
+                .map(|()| Reply::Ack),
             Clear => {
                 self.player.stop()?;
                 self.queue.clear();
                 self.index = None;
-                self.current = None;
+                self.loaded_at = None;
                 Ok(Reply::Ack)
             }
         }
@@ -716,25 +770,42 @@ mod tests {
     use serde_json::Value;
 
     #[derive(Default)]
+    enum FakeProbe {
+        #[default]
+        Anonymous,
+        Timeout,
+        TransientError,
+    }
+
+    #[derive(Default)]
     struct FakeApi {
         songs: Vec<Track>,
         liked: Vec<String>,
         subscribed: Option<String>,
-        anonymous: bool,
+        anonymous: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        fail_stream_for: Option<String>,
+        probe_mode: FakeProbe,
     }
 
     impl MusicApi for FakeApi {
         fn has_cookie(&self) -> bool {
-            false
+            !matches!(self.probe_mode, FakeProbe::Anonymous)
         }
 
         fn register_anonymous(&mut self) -> Result<(), Error> {
-            self.anonymous = true;
+            self.anonymous
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         }
 
         fn probe(&mut self) -> Result<Option<String>, Error> {
-            Ok(None)
+            match self.probe_mode {
+                FakeProbe::Anonymous => Ok(None),
+                FakeProbe::Timeout => Err(Error::Timeout("user_account".into())),
+                FakeProbe::TransientError => {
+                    Err(Error::InvalidResponse("HTTP request failed: reset".into()))
+                }
+            }
         }
 
         fn search(&mut self, _query: &str, catalog: Catalog) -> Result<Value, Error> {
@@ -777,8 +848,11 @@ mod tests {
             Ok(json!({"lrc": {"lyric": "[00:01.00]hello"}}))
         }
 
-        fn stream_url(&mut self, _id: &str) -> Result<Option<String>, Error> {
-            Ok(Some("http://example.test/audio.mp3".into()))
+        fn stream_url(&mut self, id: &str) -> Result<Option<String>, Error> {
+            if self.fail_stream_for.as_deref() == Some(id) {
+                return Ok(None);
+            }
+            Ok(Some(format!("http://example.test/{id}.mp3")))
         }
 
         fn subscribe_album(&mut self, id: &str) -> Result<(), Error> {
@@ -791,10 +865,14 @@ mod tests {
     struct FakePlayer {
         state: AudioState,
         played: Vec<String>,
+        fail_play: Option<String>,
     }
 
     impl Audio for FakePlayer {
         fn play(&mut self, url: &str, start: f64) -> Result<(), Error> {
+            if let Some(reason) = &self.fail_play {
+                return Err(Error::Setup(reason.clone()));
+            }
             self.played.push(url.to_owned());
             self.state.position = start;
             self.state.playing = true;
@@ -837,7 +915,6 @@ mod tests {
     fn track(id: &str, title: &str) -> Track {
         Track {
             id: id.into(),
-            original_id: id.into(),
             title: title.into(),
             playable: true,
             duration: 10.0,
@@ -926,5 +1003,141 @@ mod tests {
             ..Album::default()
         };
         backend.call(&Request::FavoriteAlbum(album)).unwrap();
+    }
+
+    #[test]
+    fn idle_after_load_grace_skips_unplayable_and_stops_at_queue_end() {
+        let api = FakeApi {
+            fail_stream_for: Some("2".into()),
+            ..FakeApi::default()
+        };
+        let mut backend = NcmApi::with_parts(Box::new(api), Box::new(FakePlayer::default()));
+        backend
+            .call(&Request::StartDaily(vec![
+                track("1", "one"),
+                track("2", "two"),
+                track("3", "three"),
+            ]))
+            .unwrap();
+        backend.loaded_at = Some(Instant::now() - LOAD_GRACE - Duration::from_secs(1));
+        // Simulate mpv finishing track 1 and entering idle.
+        let mut player = FakePlayer::default();
+        player.state.idle = true;
+        backend.player = Box::new(player);
+        let Reply::State(state) = backend.call(&Request::State).unwrap() else {
+            panic!("state")
+        };
+        assert_eq!(state.track.as_ref().map(|t| t.id.as_str()), Some("3"));
+        assert_eq!(state.queue_index, Some(2));
+        assert!(state.playing);
+
+        // Simulate mpv finishing the last track (3) -> transitions to stopped.
+        backend.loaded_at = Some(Instant::now() - LOAD_GRACE - Duration::from_secs(1));
+        let mut player = FakePlayer::default();
+        player.state.idle = true;
+        backend.player = Box::new(player);
+        let Reply::State(state) = backend.call(&Request::State).unwrap() else {
+            panic!("state")
+        };
+        assert!(state.track.is_none());
+        assert_eq!(state.queue_index, None);
+        assert_eq!(state.queue_len, Some(3));
+        assert!(!state.playing);
+    }
+
+    #[test]
+    fn failed_start_or_play_keeps_previous_queue_and_preserves_setup_error() {
+        let api = FakeApi::default();
+        let player = FakePlayer::default();
+        let mut backend = NcmApi::with_parts(Box::new(api), Box::new(player));
+        backend
+            .call(&Request::PlayStandalone(track("1", "one")))
+            .unwrap();
+
+        backend.player = Box::new(FakePlayer {
+            fail_play: Some("mpv missing".into()),
+            ..FakePlayer::default()
+        });
+        let err = backend
+            .call(&Request::StartDaily(vec![track("2", "two")]))
+            .unwrap_err();
+        assert!(matches!(err, Error::Setup(_)));
+        let Reply::Tracks(queue) = backend.call(&Request::Queue).unwrap() else {
+            panic!("queue")
+        };
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].id, "1");
+        assert_eq!(backend.current().map(|t| t.id.as_str()), Some("1"));
+    }
+
+    #[test]
+    fn probe_errors_do_not_downgrade_to_anonymous_and_classify_probe_distinguishes_auth() {
+        for (mode, is_timeout) in [
+            (FakeProbe::Timeout, true),
+            (FakeProbe::TransientError, false),
+        ] {
+            let anonymous = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let api = FakeApi {
+                probe_mode: mode,
+                anonymous: std::sync::Arc::clone(&anonymous),
+                ..FakeApi::default()
+            };
+            let mut backend = NcmApi::with_parts(Box::new(api), Box::new(FakePlayer::default()));
+            let err = backend.call(&Request::Probe).unwrap_err();
+            if is_timeout {
+                assert!(matches!(err, Error::Timeout(_)));
+            } else {
+                assert!(matches!(err, Error::InvalidResponse(_)));
+            }
+            assert!(!anonymous.load(std::sync::atomic::Ordering::SeqCst));
+        }
+
+        let response = |body: Value| ncm_api_rs::ApiResponse {
+            status: 200,
+            body,
+            cookie: Vec::new(),
+        };
+        assert_eq!(
+            classify_probe(Ok(Ok(response(
+                json!({"code": 200, "account": {"id": 42}})
+            ))))
+            .unwrap(),
+            Some("42".to_owned())
+        );
+        assert_eq!(
+            classify_probe(Ok(Ok(response(json!({"code": 200, "account": null}))))).unwrap(),
+            None
+        );
+        assert_eq!(
+            classify_probe(Ok(Err(ncm_api_rs::NcmError::AuthRequired("301".into())))).unwrap(),
+            None
+        );
+        assert!(matches!(
+            classify_probe(Ok(Ok(response(json!({"code": 502}))))),
+            Err(Error::InvalidResponse(_))
+        ));
+        assert!(matches!(
+            classify_probe(Ok(Err(ncm_api_rs::NcmError::RateLimited("503".into())))),
+            Err(Error::InvalidResponse(_))
+        ));
+        assert!(matches!(
+            classify_probe(Ok(Err(ncm_api_rs::NcmError::Api {
+                code: 500,
+                msg: "err".into(),
+            }))),
+            Err(Error::InvalidResponse(_))
+        ));
+        assert!(matches!(
+            classify_probe(Ok(Err(ncm_api_rs::NcmError::Timeout("slow".into())))),
+            Err(Error::Timeout(_))
+        ));
+        let runtime = Runtime::new().unwrap();
+        let elapsed = runtime
+            .block_on(async { timeout(Duration::ZERO, std::future::pending::<()>()).await })
+            .unwrap_err();
+        assert!(matches!(
+            classify_probe(Err(elapsed)),
+            Err(Error::Timeout(_))
+        ));
     }
 }

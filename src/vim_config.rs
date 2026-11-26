@@ -139,14 +139,27 @@ fn nvim_config_path(home: Option<&Path>, xdg_config_home: Option<&Path>) -> Opti
         .find(|path| path.is_file())
 }
 
-fn query_output(mut command: Command) -> Option<Vec<u8>> {
+fn query_output(command: Command) -> Option<Vec<u8>> {
+    query_output_with_timeout(command, RUNTIME_TIMEOUT)
+}
+
+fn query_output_with_timeout(mut command: Command, wait_timeout: Duration) -> Option<Vec<u8>> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let deadline = Instant::now() + RUNTIME_TIMEOUT;
+    let stdout = child.stdout.take()?;
+    let reader = thread::spawn(move || -> Option<Vec<u8>> {
+        let mut output = Vec::new();
+        stdout
+            .take(RUNTIME_OUTPUT as u64 + 1)
+            .read_to_end(&mut output)
+            .ok()?;
+        (output.len() <= RUNTIME_OUTPUT).then_some(output)
+    });
+    let deadline = Instant::now() + wait_timeout;
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
@@ -154,20 +167,12 @@ fn query_output(mut command: Command) -> Option<Vec<u8>> {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = reader.join();
                 return None;
             }
         }
     }
-    let mut output = Vec::new();
-    if let Some(mut stdout) = child.stdout.take() {
-        stdout
-            .by_ref()
-            .take(RUNTIME_OUTPUT as u64 + 1)
-            .read_to_end(&mut output)
-            .ok()?;
-    }
-    let _ = child.wait();
-    (output.len() <= RUNTIME_OUTPUT).then_some(output)
+    reader.join().ok().flatten()
 }
 
 fn runtime_from_marker(output: Vec<u8>, source: &'static str) -> Option<Runtime> {
@@ -971,8 +976,8 @@ impl Parser {
                         || (after == start + 1
                             && matches!(kind(start), Some(Word(name)) if aliases.contains(name))))
                 {
-                    if self.count_mapping()
-                        && let Some(close) = tokens[after].close
+                    if let Some(close) = tokens[after].close
+                        && self.count_mapping()
                     {
                         if lua_statement_end(&tokens, close + 1) {
                             self.lua_mapping(&tokens, after);
@@ -1264,5 +1269,36 @@ mod tests {
         let config = VimConfig::load(Some(&dir.0), None);
         assert_eq!(config.bindings, [binding("a", Move(1))]);
         assert_eq!((config.timeout_ms, config.warnings), (501, 1));
+    }
+
+    #[test]
+    fn unclosed_lua_call_does_not_consume_mapping_budget() {
+        let mut parser = Parser {
+            mappings: MAX_MAPPINGS - 1,
+            ..Parser::default()
+        };
+        parser.lua("vim.keymap.set('n', 'a', 'j'");
+        assert_eq!(parser.mappings, MAX_MAPPINGS - 1);
+        assert_eq!(parser.config.warnings, 1);
+    }
+
+    #[test]
+    fn query_output_drains_large_stdout_without_deadlock_and_kills_on_timeout() {
+        let mut large = std::process::Command::new("sh");
+        large.args(["-c", "head -c 131072 /dev/zero | tr '\\0' 'a'"]);
+        let bytes = query_output_with_timeout(large, Duration::from_millis(1500))
+            .expect("128 KiB stdout must drain concurrently");
+        assert_eq!(bytes.len(), 131_072);
+
+        let mut oversized = std::process::Command::new("sh");
+        oversized.args([
+            "-c",
+            &format!("head -c {} /dev/zero", RUNTIME_OUTPUT + 1024),
+        ]);
+        assert!(query_output_with_timeout(oversized, Duration::from_millis(1500)).is_none());
+
+        let mut hanging = std::process::Command::new("sleep");
+        hanging.arg("10");
+        assert!(query_output_with_timeout(hanging, Duration::from_millis(50)).is_none());
     }
 }

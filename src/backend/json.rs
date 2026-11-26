@@ -66,18 +66,17 @@ fn artist(value: &Value) -> Option<String> {
     scalar(value).or_else(|| text(value, &["name", "artistName", "title"]))
 }
 
-fn ids(value: &Value, aliases: &[&str]) -> (String, String) {
+fn id(value: &Value, aliases: &[&str]) -> String {
     let plain = text(value, &["id"]);
     let encrypted = text(value, &["encryptedId", "encrypted_id", "resourceId"])
         .or_else(|| text(value, aliases));
-    let original = text(value, &["originalId", "original_id"])
-        .or_else(|| plain.filter(|id| id.bytes().all(|b| b.is_ascii_digit())))
-        .unwrap_or_default();
-    let id = encrypted
-        .or_else(|| text(value, &["id"]))
-        .or_else(|| (!original.is_empty()).then(|| original.clone()))
-        .unwrap_or_default();
-    (id, original)
+    let original = text(value, &["originalId", "original_id"]).or_else(|| {
+        plain
+            .as_ref()
+            .filter(|id| id.bytes().all(|b| b.is_ascii_digit()))
+            .cloned()
+    });
+    encrypted.or(plain).or(original).unwrap_or_default()
 }
 
 const COVER_KEYS: &[&str] = &["coverImgUrl", "picUrl", "coverUrl", "albumPicUrl", "cover"];
@@ -94,7 +93,7 @@ fn duration(value: &Value) -> Option<f64> {
 }
 
 fn track(value: &Value) -> Option<Track> {
-    let (id, original_id) = ids(value, &["songId", "trackId"]);
+    let id = id(value, &["songId", "trackId"]);
     let title = text(value, &["title", "songName", "name", "label"]).or_else(|| scalar(value));
     if title.is_none() && id.is_empty() {
         return None;
@@ -115,7 +114,6 @@ fn track(value: &Value) -> Option<Track> {
     Some(Track {
         title: title.unwrap_or_else(|| id.clone()),
         id,
-        original_id,
         artist: field(value, &["artists", "ar", "artist", "artistName"])
             .and_then(artist)
             .unwrap_or_default(),
@@ -123,10 +121,8 @@ fn track(value: &Value) -> Option<Track> {
             .or_else(|| album.and_then(|a| scalar(a).or_else(|| text(a, &["name", "title"]))))
             .unwrap_or_default(),
         album_id: album
-            .and_then(|a| {
-                let (id, _) = ids(a, &["albumId"]);
-                (!id.is_empty()).then_some(id)
-            })
+            .map(|a| id_text(a, &["albumId"]))
+            .filter(|id| !id.is_empty())
             .or_else(|| text(value, &["albumId"]))
             .unwrap_or_default(),
         cover: text(value, COVER_KEYS).or_else(|| album.and_then(|a| text(a, COVER_KEYS))),
@@ -135,8 +131,12 @@ fn track(value: &Value) -> Option<Track> {
     })
 }
 
+fn id_text(value: &Value, aliases: &[&str]) -> String {
+    id(value, aliases)
+}
+
 fn playlist(value: &Value) -> Option<Playlist> {
-    let (id, _) = ids(value, &["playlistId"]);
+    let id = id(value, &["playlistId"]);
     if id.is_empty() {
         return None;
     }
@@ -149,7 +149,7 @@ fn playlist(value: &Value) -> Option<Playlist> {
 }
 
 fn album(value: &Value) -> Option<Album> {
-    let (id, _) = ids(value, &["albumId"]);
+    let id = id(value, &["albumId"]);
     if id.is_empty() {
         return None;
     }
@@ -205,29 +205,14 @@ fn track_rows(items: Option<&[Value]>) -> Result<Vec<Track>, Error> {
     Ok(result)
 }
 
-pub(super) fn playlists(
-    value: &Value,
-    favorites: bool,
-    mixed_search: bool,
-) -> Result<Vec<Playlist>, Error> {
-    let keys: &[_] = if mixed_search {
-        &["playlists", "playlist"]
-    } else {
-        &["playlists", "playlist", "list", "items", "records"]
-    };
-    if let Some(rows) = find_items(value, keys, !mixed_search) {
+pub(super) fn playlists(value: &Value) -> Result<Vec<Playlist>, Error> {
+    let keys = &["playlists", "playlist", "list", "items", "records"];
+    if let Some(rows) = find_items(value, keys, true) {
         let result: Vec<_> = rows.iter().filter_map(playlist).collect();
         if result.is_empty() && !rows.is_empty() {
             return Err(Error::InvalidResponse("missing playlist IDs".to_owned()));
         }
         return Ok(result);
-    }
-    if favorites
-        && let Some(found) = object_field(value, &["playlist", "favorite", "favoritePlaylist"])
-            .and_then(playlist)
-            .or_else(|| playlist(value))
-    {
-        return Ok(vec![found]);
     }
     Err(Error::InvalidResponse("missing playlist list".to_owned()))
 }
@@ -331,4 +316,33 @@ pub(super) fn lyrics(value: &Value) -> Result<Vec<Lyric>, Error> {
     };
     result.sort_by(|a, b| a.at.total_cmp(&b.at));
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_track_ids_and_playlists_from_fixtures() {
+        let demo: Value = serde_json::from_str(include_str!("../../fixtures/demo.json")).unwrap();
+        let demo_tracks = tracks(&demo).unwrap();
+        assert_eq!(demo_tracks[0].id, "demo-qingtian");
+        let demo_lists = playlists(&demo).unwrap();
+        assert_eq!(demo_lists[0].id, "demo-favorites");
+
+        let search: Value =
+            serde_json::from_str(include_str!("../../fixtures/cli-search.json")).unwrap();
+        let found = tracks(&search).unwrap();
+        assert_eq!(found[0].id, "song-a");
+        assert!(found[0].playable);
+        assert!(!found[1].playable);
+        assert!(found[2].playable);
+        assert!(!found[3].playable);
+        assert!(!found[4].playable);
+
+        let fallback: Value = serde_json::json!({
+            "songs": [{"originalId": "999", "name": "Fallback"}]
+        });
+        assert_eq!(tracks(&fallback).unwrap()[0].id, "999");
+    }
 }

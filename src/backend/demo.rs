@@ -11,7 +11,10 @@ pub struct Demo {
     albums: Vec<Album>,
     lyrics: Value,
     queue: Vec<Track>,
-    state: Playback,
+    queue_index: Option<usize>,
+    playing: bool,
+    position: f64,
+    volume: u8,
     updated: Instant,
 }
 
@@ -20,18 +23,15 @@ impl Default for Demo {
         let fixture: Value = serde_json::from_str(include_str!("../../fixtures/demo.json"))
             .expect("valid bundled demo JSON");
         let songs = json::tracks(&fixture).expect("demo tracks");
+        let has_song = !songs.is_empty();
         Self {
             queue: songs.clone(),
-            state: Playback {
-                track: songs.first().cloned(),
-                playing: true,
-                position: 84.0,
-                volume: 100,
-                queue_index: Some(0),
-                queue_len: Some(songs.len()),
-            },
+            queue_index: has_song.then_some(0),
+            playing: has_song,
+            position: 84.0,
+            volume: 100,
             songs,
-            playlists: json::playlists(&fixture, false, false).expect("demo playlists"),
+            playlists: json::playlists(&fixture).expect("demo playlists"),
             albums: vec![Album {
                 id: "demo-album".into(),
                 title: "叶惠美".into(),
@@ -45,29 +45,41 @@ impl Default for Demo {
 }
 
 impl Demo {
+    fn current(&self) -> Option<&Track> {
+        self.queue_index.and_then(|index| self.queue.get(index))
+    }
+
+    fn playback(&self) -> Playback {
+        Playback {
+            track: self.current().cloned(),
+            playing: self.playing,
+            position: self.position,
+            volume: self.volume,
+            queue_index: self.queue_index.filter(|index| *index < self.queue.len()),
+            queue_len: Some(self.queue.len()),
+        }
+    }
+
     fn select(&mut self, index: usize) {
-        self.state.track = self.queue.get(index).cloned();
-        self.state.queue_index = self.state.track.as_ref().map(|_| index);
-        self.state.playing = self.state.track.is_some();
-        self.state.position = 0.0;
+        self.queue_index = (index < self.queue.len()).then_some(index);
+        self.playing = self.queue_index.is_some();
+        self.position = 0.0;
     }
 
     fn tick(&mut self) {
         let now = Instant::now();
-        if self.state.playing
-            && let Some(track) = &self.state.track
+        if self.playing
+            && let Some(duration) = self.current().map(|track| track.duration)
         {
-            self.state.position =
-                (self.state.position + (now - self.updated).as_secs_f64()).min(track.duration);
-            if self.state.position >= track.duration {
+            self.position = (self.position + (now - self.updated).as_secs_f64()).min(duration);
+            if self.position >= duration {
                 if let Some(next) = self
-                    .state
                     .queue_index
                     .and_then(|i| (i + 1 < self.queue.len()).then_some(i + 1))
                 {
                     self.select(next);
                 } else {
-                    self.state.playing = false;
+                    self.playing = false;
                 }
             }
         }
@@ -80,7 +92,7 @@ impl Backend for Demo {
         self.tick();
         match request {
             Request::Probe => return Ok(Reply::Status(BackendStatus::Demo)),
-            Request::State => return Ok(Reply::State(self.state.clone())),
+            Request::State => return Ok(Reply::State(self.playback())),
             Request::Search(query) => {
                 let query = query.trim().to_lowercase();
                 return Ok(Reply::Tracks(
@@ -122,17 +134,16 @@ impl Backend for Demo {
                     self.select(self.queue.len() - 1);
                 }
             }
-            Request::Pause => self.state.playing = false,
-            Request::Resume => self.state.playing = self.state.track.is_some(),
+            Request::Pause => self.playing = false,
+            Request::Resume => self.playing = self.current().is_some(),
             Request::Next if !self.queue.is_empty() => {
                 let index = self
-                    .state
                     .queue_index
                     .map_or(0, |i| (i + 1).min(self.queue.len() - 1));
                 self.select(index);
             }
             Request::Prev if !self.queue.is_empty() => {
-                self.select(self.state.queue_index.unwrap_or_default().saturating_sub(1));
+                self.select(self.queue_index.unwrap_or_default().saturating_sub(1));
             }
             Request::Next | Request::Prev => {}
             Request::Seek(seconds) if !seconds.is_finite() || *seconds < 0.0 => {
@@ -141,11 +152,11 @@ impl Backend for Demo {
                 ));
             }
             Request::Seek(seconds) => {
-                if let Some(track) = &self.state.track {
-                    self.state.position = seconds.min(track.duration);
+                if let Some(track) = self.current() {
+                    self.position = seconds.min(track.duration);
                 }
             }
-            Request::Volume(volume) => self.state.volume = (*volume).min(100),
+            Request::Volume(volume) => self.volume = (*volume).min(100),
             Request::Queue => return Ok(Reply::Tracks(self.queue.clone())),
             Request::Clear => {
                 self.queue.clear();
@@ -181,6 +192,11 @@ impl Backend for Demo {
                 return Ok(Reply::Tracks(self.songs.clone()));
             }
             Request::PlayStandalone(track) => {
+                if !track.playable || track.id.is_empty() {
+                    return Err(Error::InvalidRequest(
+                        "This track is unavailable".to_owned(),
+                    ));
+                }
                 self.queue.clear();
                 self.queue.push(track.clone());
                 self.select(0);
@@ -192,7 +208,6 @@ impl Backend for Demo {
                 }
             }
         }
-        self.state.queue_len = Some(self.queue.len());
         Ok(Reply::Ack)
     }
 }
@@ -228,6 +243,18 @@ mod tests {
         assert_eq!(playback.position, 20.0);
         assert_eq!(playback.track.unwrap().title, "稻香");
         demo.call(&Request::Clear).unwrap();
-        assert!(state(&mut demo).track.is_none());
+        let cleared = state(&mut demo);
+        assert!(cleared.track.is_none());
+        assert_eq!(cleared.queue_len, Some(0));
+
+        let unplayable = Track {
+            id: "bad".into(),
+            playable: false,
+            ..Track::default()
+        };
+        assert!(matches!(
+            demo.call(&Request::PlayStandalone(unplayable)),
+            Err(Error::InvalidRequest(_))
+        ));
     }
 }

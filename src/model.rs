@@ -1,7 +1,6 @@
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct Track {
     pub id: String,
-    pub original_id: String,
     pub title: String,
     pub artist: String,
     pub album: String,

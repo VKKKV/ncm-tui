@@ -51,7 +51,7 @@ impl DailyGate {
             .unwrap_or_else(|| Path::new("."));
         fs::create_dir_all(parent)?;
         let temporary = parent.join(format!(".last-daily.{}.tmp", std::process::id()));
-        {
+        let write_result = (|| -> io::Result<()> {
             let mut file = fs::OpenOptions::new()
                 .write(true)
                 .create(true)
@@ -61,8 +61,12 @@ impl DailyGate {
             io::Write::write_all(&mut file, self.today.as_bytes())?;
             io::Write::write_all(&mut file, b"\n")?;
             file.sync_all()?;
+            fs::rename(&temporary, &self.path)
+        })();
+        if write_result.is_err() {
+            let _ = fs::remove_file(&temporary);
         }
-        fs::rename(temporary, &self.path)?;
+        write_result?;
         self.armed = false;
         Ok(())
     }
@@ -119,5 +123,26 @@ mod tests {
 
         fs::write(&path, "not-a-date\n").unwrap();
         assert!(DailyGate::at(path, "2026-11-26".into()).should_play());
+    }
+
+    #[test]
+    fn mark_cleans_up_temporary_file_when_rename_fails() {
+        let dir = TempDir::new();
+        let target_dir = dir.0.join("existing-dir");
+        fs::create_dir(&target_dir).unwrap();
+        let mut gate = DailyGate::at(target_dir, "2026-11-26".into());
+        assert!(gate.mark().is_err());
+        let leftover: Vec<_> = fs::read_dir(&dir.0)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".last-daily.")
+            })
+            .collect();
+        assert!(leftover.is_empty());
+        assert!(gate.should_play());
     }
 }
