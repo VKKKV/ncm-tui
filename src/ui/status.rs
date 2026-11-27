@@ -9,9 +9,9 @@ use crate::model::BackendStatus;
 
 fn mode_style(mode: &str) -> Style {
     match mode {
-        "MUSIC" => Style::new()
+        "ZEN" => Style::new()
             .fg(Color::Rgb(6, 6, 6))
-            .bg(Color::Rgb(255, 62, 62))
+            .bg(Color::Rgb(210, 210, 210))
             .add_modifier(Modifier::BOLD),
         "NORMAL" => Style::new()
             .fg(Color::Rgb(237, 237, 237))
@@ -59,28 +59,40 @@ fn render_bar(frame: &mut Frame, area: Rect, mut left: Vec<Span<'_>>, right: &st
     }
 }
 
-fn music(frame: &mut Frame, area: Rect, view: &View<'_>) {
-    let left = mode_left("MUSIC", view.spinner);
+fn zen(frame: &mut Frame, area: Rect, view: &View<'_>) {
+    let left = mode_left("ZEN", view.spinner);
     let left_width: usize = left.iter().map(Span::width).sum();
     let total_width = usize::from(area.width);
+    let state_tag = match view.status {
+        BackendStatus::Checking => Some("checking"),
+        BackendStatus::Setup(_) => Some("setup"),
+        BackendStatus::Error(_) => Some("error"),
+        BackendStatus::Ready => None,
+    };
     let hints = [
-        "h/l prev·next  j/k vol  H/L ±5s  Space play  Esc exit",
-        "h/l prev·next  j/k vol  Space play  Esc exit",
-        "h/l prev·next  Space play  Esc exit",
-        "Space play  Esc exit",
-        "Esc exit",
+        "h/l prev·next  j/k vol  H/L ±5s  Space play  v info  ? help  z/Esc exit",
+        "h/l prev·next  j/k vol  H/L ±5s  Space play  z/Esc exit",
+        "h/l prev·next  j/k vol  Space play  z/Esc exit",
+        "h/l prev·next  Space play  z/Esc exit",
+        "Space play  z/Esc exit",
+        "z/Esc exit",
     ];
-    let picked = hints
+    let with_tag: Vec<String> = hints
         .iter()
-        .copied()
-        .find(|hint| left_width + 2 + Span::raw(*hint).width() <= total_width)
-        .or_else(|| {
-            hints
-                .iter()
-                .copied()
-                .find(|hint| left_width + 1 + Span::raw(*hint).width() <= total_width)
+        .map(|hint| match state_tag {
+            Some(tag) => format!("{tag} · {hint}"),
+            None => (*hint).to_owned(),
         })
-        .unwrap_or("Esc exit");
+        .collect();
+    let picked = with_tag
+        .iter()
+        .find(|hint| left_width + 2 + Span::raw(hint.as_str()).width() <= total_width)
+        .or_else(|| {
+            with_tag
+                .iter()
+                .find(|hint| left_width + 1 + Span::raw(hint.as_str()).width() <= total_width)
+        })
+        .map_or("z/Esc exit", String::as_str);
     render_bar(frame, area, left, picked);
 }
 
@@ -92,12 +104,12 @@ pub(super) fn bottom(frame: &mut Frame, area: Rect, view: &View<'_>) {
         );
         return;
     }
-    if view.mode.eq_ignore_ascii_case("MUSIC") {
-        music(frame, area, view);
-        return;
-    }
     if let Some((buffer, cursor)) = view.editor {
         editor(frame, area, view.mode, buffer, cursor);
+        return;
+    }
+    if view.zen && !view.show_setup && view.tab != 5 {
+        zen(frame, area, view);
         return;
     }
     let playing = if view.buffering {

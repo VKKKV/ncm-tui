@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use ratatui_image::picker::Picker;
 
@@ -16,7 +16,7 @@ use crate::{
     cover::{Art, CoverHub},
     daily::DailyGate,
     input::{Action, Input},
-    keymap::Keymap,
+    keymap::{Keymap, normalize},
     model::{Album, BackendStatus, Lyric, Playback, Playlist, Track},
     session::{self, Session},
     ui::{self, FocusedTrack, Row, TrackOverlay, View},
@@ -174,6 +174,7 @@ pub type BackendFactory = Box<dyn FnMut() -> Result<Box<dyn Backend>, Error>>;
 
 pub struct App {
     tab: usize,
+    zen: bool,
     rail: usize,
     rail_focused: bool,
     selected: [usize; TAB_COUNT],
@@ -290,6 +291,7 @@ impl App {
             };
         let mut app = Self {
             tab: 0,
+            zen: false,
             rail: 0,
             rail_focused: false,
             selected: [0; TAB_COUNT],
@@ -377,11 +379,20 @@ impl App {
         let row_tab = if self.tab == 0 { QUEUE } else { self.tab };
         let rows = self.rows.get(row_tab).map_or(&[][..], Vec::as_slice);
         let notice = self.notices.get(self.tab).and_then(Option::as_deref);
+        let zen_view = self.zen
+            && self.tab != HELP
+            && !self.setup
+            && !matches!(self.status, BackendStatus::Setup(_));
         View {
             tab: self.tab,
+            zen: self.zen,
             rail_selection: self.rail,
             rail_focused: self.rail_focused,
-            mode: self.input.mode(),
+            mode: if zen_view && self.input.mode() == "NORMAL" {
+                "ZEN"
+            } else {
+                self.input.mode()
+            },
             editor: self.input.editor(),
             status: &self.status,
             playback: &self.playback,
@@ -603,7 +614,61 @@ impl App {
         self.input.deadline()
     }
 
+    fn is_zen_active(&self) -> bool {
+        self.zen
+            && self.tab != HELP
+            && !self.setup
+            && !matches!(self.status, BackendStatus::Setup(_))
+            && self.info_overlay.is_none()
+            && self.input.editor().is_none()
+            && !self.input.confirming()
+    }
+
+    fn zen_key_action(&self, key: KeyEvent) -> Option<Action> {
+        match normalize(key.code, key.modifiers) {
+            (KeyCode::Char(':'), KeyModifiers::NONE) => None,
+            (KeyCode::Char(' '), KeyModifiers::NONE) => Some(Action::Toggle),
+            (KeyCode::Char('h'), KeyModifiers::NONE)
+            | (KeyCode::Char('['), KeyModifiers::NONE)
+            | (KeyCode::Left, _) => Some(Action::Prev(1)),
+            (KeyCode::Char('l'), KeyModifiers::NONE)
+            | (KeyCode::Char(']'), KeyModifiers::NONE)
+            | (KeyCode::Right, _) => Some(Action::Next(1)),
+            (KeyCode::Char('j'), KeyModifiers::NONE)
+            | (KeyCode::Char('-'), KeyModifiers::NONE)
+            | (KeyCode::Down, _) => Some(Action::AdjustVolume(-5)),
+            (KeyCode::Char('k'), KeyModifiers::NONE)
+            | (KeyCode::Char('+'), KeyModifiers::NONE)
+            | (KeyCode::Char('='), KeyModifiers::NONE)
+            | (KeyCode::Up, _) => Some(Action::AdjustVolume(5)),
+            (KeyCode::Char('h'), KeyModifiers::SHIFT) => Some(Action::AdjustSeek(-5)),
+            (KeyCode::Char('l'), KeyModifiers::SHIFT) => Some(Action::AdjustSeek(5)),
+            (KeyCode::Char('z'), KeyModifiers::NONE) | (KeyCode::Esc, KeyModifiers::NONE) => {
+                Some(Action::Back)
+            }
+            (KeyCode::Char('?'), KeyModifiers::NONE) => Some(Action::Tab(HELP)),
+            (KeyCode::Char('v'), KeyModifiers::NONE) => Some(Action::Info),
+            (KeyCode::Char('f'), KeyModifiers::NONE) => Some(Action::Like),
+            (KeyCode::Char('r'), KeyModifiers::NONE) => Some(Action::Refresh),
+            (KeyCode::Char('q'), KeyModifiers::NONE) => Some(Action::Quit),
+            _ => Some(Action::None),
+        }
+    }
+
     pub fn key(&mut self, key: KeyEvent) {
+        if self.is_zen_active() {
+            if key.kind == KeyEventKind::Release {
+                return;
+            }
+            if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+                self.action(Action::Quit);
+                return;
+            }
+            if let Some(action) = self.zen_key_action(key) {
+                self.action(action);
+                return;
+            }
+        }
         if self.tab == HELP
             && self.input.editor().is_none()
             && key.code == KeyCode::Char('q')
@@ -670,6 +735,7 @@ impl App {
 
     fn enter_setup(&mut self, reason: String) {
         self.epoch = self.epoch.wrapping_add(1);
+        self.zen = false;
         self.status = BackendStatus::Setup(reason);
         self.probed = false;
         self.session_ready = false;
@@ -1890,7 +1956,7 @@ impl App {
     }
 
     fn album_title(&self) -> Option<&str> {
-        if self.tab == ALBUMS {
+        if self.tab == ALBUMS && !self.zen {
             self.album_view
                 .as_ref()
                 .map(|view| view.album.title.as_str())
@@ -1908,7 +1974,7 @@ impl App {
     }
 
     fn album_cover(&self) -> Option<String> {
-        if self.tab == ALBUMS {
+        if self.tab == ALBUMS && !self.zen {
             if let Some(view) = self.album_view.as_ref() {
                 return self.resolve_album_cover(&view.album, Some(&view.tracks));
             }
@@ -2360,6 +2426,9 @@ impl App {
         let previous = self.tab;
         self.info_overlay = None;
         self.tab = tab;
+        if tab != HELP && previous != HELP {
+            self.zen = false;
+        }
         if tab == HELP && previous != HELP {
             self.help_return = previous;
         }
@@ -2516,6 +2585,8 @@ impl App {
             Action::Enter => self.play_selection(false),
             Action::Search(query) => self.jump(query),
             Action::Command(command) => self.command(&command),
+            Action::Zen => self.set_zen(!self.zen),
+            Action::EnterZen => self.set_zen(true),
             Action::Toggle => self.toggle_playback(),
             Action::Next(_) if matches!(self.flow, PlaybackFlow::Shuffle(_)) => {
                 self.desired_paused = None;
@@ -2580,11 +2651,27 @@ impl App {
                     self.switch_tab(tab);
                 } else if self.setup {
                     self.setup = false;
+                } else if self.zen {
+                    self.set_zen(false);
                 } else {
                     self.close_album_view();
                 }
             }
         }
+    }
+
+    fn set_zen(&mut self, active: bool) {
+        if self.zen == active {
+            return;
+        }
+        self.zen = active;
+        self.info_overlay = None;
+        self.input.cancel();
+        if active && self.tab == HELP {
+            self.tab = self.help_return;
+            self.rail = self.tab;
+        }
+        self.update_art();
     }
 
     fn play_selection(&mut self, append: bool) {
@@ -2975,6 +3062,7 @@ impl App {
             return;
         }
         if matches!(self.tab, SEARCH | QUEUE | PLAYLISTS | ALBUMS)
+            && !self.zen
             && let Some(track) = self.selected_track().cloned()
         {
             self.info_overlay = Some(InfoOverlay {
@@ -3001,7 +3089,11 @@ impl App {
             .info_overlay
             .as_ref()
             .map(|overlay| overlay.track.clone())
-            .or_else(|| self.selected_track().cloned());
+            .or_else(|| {
+                (!self.zen)
+                    .then(|| self.selected_track().cloned())
+                    .flatten()
+            });
         if let Some(track) = track {
             if track.like_id().is_empty() {
                 self.message = Some("Selected track has no ID".into());

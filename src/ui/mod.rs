@@ -19,6 +19,7 @@ use crate::model::{BackendStatus, Lyric, Playback};
 
 pub struct View<'a> {
     pub tab: usize,
+    pub zen: bool,
     pub rail_selection: usize,
     pub rail_focused: bool,
     pub mode: &'a str,
@@ -235,11 +236,7 @@ pub fn draw(frame: &mut Frame, view: &View<'_>) {
         view.show_setup || (view.tab != 5 && matches!(view.status, BackendStatus::Setup(_)));
     let screen = Screen::new(area, show_setup || view.tab != 5);
     frame.render_widget(Block::default().style(Style::new().bg(theme::BG)), area);
-    let mut rule = theme::rule(screen.rule.width);
-    if view.mode.eq_ignore_ascii_case("MUSIC") {
-        rule.style = theme::RED;
-    }
-    frame.render_widget(rule, screen.rule);
+    frame.render_widget(theme::rule(screen.rule.width), screen.rule);
     tabs::draw(frame, screen.rail, view, area.width < HORIZONTAL);
     if view.track_overlay.is_none() {
         cover::sidebar(frame, screen.covers, area.width >= WIDE, view);

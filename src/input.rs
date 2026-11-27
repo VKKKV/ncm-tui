@@ -21,6 +21,8 @@ pub enum Action {
     Enter,
     Search(String),
     Command(String),
+    Zen,
+    EnterZen,
     Toggle,
     Next(i32),
     Prev(i32),
@@ -49,7 +51,6 @@ enum Mode {
     #[default]
     Normal,
     Confirm,
-    Music,
     Editing(Editor),
 }
 
@@ -335,7 +336,6 @@ impl Input {
     pub fn mode(&self) -> &'static str {
         match &self.mode {
             Mode::Normal | Mode::Confirm => "NORMAL",
-            Mode::Music => "MUSIC",
             Mode::Editing(editor) if editor.search => "SEARCH",
             Mode::Editing(_) => "COMMAND",
         }
@@ -441,38 +441,6 @@ impl Input {
                 }
                 Action::None
             }
-            Mode::Music => {
-                if !plain {
-                    return Action::None;
-                }
-                let key = normalize(event.code, event.modifiers);
-                match key {
-                    (KeyCode::Esc, _) => {
-                        self.mode = Mode::Normal;
-                        Action::None
-                    }
-                    (KeyCode::Char(' '), KeyModifiers::NONE) => Action::Toggle,
-                    (KeyCode::Char('h'), KeyModifiers::NONE) | (KeyCode::Left, _) => {
-                        Action::Prev(1)
-                    }
-                    (KeyCode::Char('l'), KeyModifiers::NONE) | (KeyCode::Right, _) => {
-                        Action::Next(1)
-                    }
-                    (KeyCode::Char('j'), KeyModifiers::NONE) | (KeyCode::Down, _) => {
-                        Action::AdjustVolume(-5)
-                    }
-                    (KeyCode::Char('k'), KeyModifiers::NONE) | (KeyCode::Up, _) => {
-                        Action::AdjustVolume(5)
-                    }
-                    (KeyCode::Char('h'), KeyModifiers::SHIFT) => Action::AdjustSeek(-5),
-                    (KeyCode::Char('l'), KeyModifiers::SHIFT) => Action::AdjustSeek(5),
-                    (KeyCode::Char('['), KeyModifiers::NONE) => Action::Prev(1),
-                    (KeyCode::Char(']'), KeyModifiers::NONE) => Action::Next(1),
-                    (KeyCode::Char('+'), KeyModifiers::NONE) => Action::AdjustVolume(5),
-                    (KeyCode::Char('-'), KeyModifiers::NONE) => Action::AdjustVolume(-5),
-                    _ => Action::None,
-                }
-            }
             Mode::Normal => Action::None,
         }
     }
@@ -561,10 +529,8 @@ impl Input {
                 self.mode = Mode::Editing(Editor::new(search, self.history.list(search).clone()));
                 Action::None
             }
-            B::Music => {
-                self.mode = Mode::Music;
-                Action::None
-            }
+            B::Zen => Action::Zen,
+            B::EnterZen => Action::EnterZen,
             B::ConfirmClear => {
                 self.mode = Mode::Confirm;
                 Action::None
