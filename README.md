@@ -40,6 +40,7 @@ nix develop             # Rust + cargo + mpv 开发环境
 ```nix
 {
   inputs.ncm-tui.url = "git+https://git.k174.dev/k/ncm-tui";
+  inputs.ncm-tui.inputs.nixpkgs.follows = "nixpkgs";
 
   outputs = { self, nixpkgs, ncm-tui }: {
     nixosConfigurations.host = nixpkgs.lib.nixosSystem {
