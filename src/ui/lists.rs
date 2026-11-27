@@ -256,7 +256,7 @@ const KEYMAP: &[&str] = &[
     "OPEN    Enter · v info · A album · gA playing album · Esc back",
     "SEARCH  / jump lyrics/list · 2 songs",
     "PLAY    Space · [ ] · ←/→ · +/− · {n}",
-    "MUSIC   i/a enter · h/l prev/next · j/k volume · H/L seek · Space play · Esc exit",
+    "ZEN     z (i/a) enter · Tab face · h/l prev/next · j/k vol · H/L seek · z/Esc exit",
     "LISTS   d daily · u favorites · r refresh · f like · F album",
     "QUEUE   Ctrl-a append · D remove · J/K move · x clear",
     "EDITOR  Ctrl-u/w/a/e/k · Up/Down · Tab · Esc cancel · Ctrl-c quit",
@@ -268,7 +268,7 @@ const COMMANDS: &[&str] = &[
     ":seek <s>|+s|-s  :vol <n>|+n|-n",
     ":search <q>  :playlist <query>  :album [current]",
     ":daily :liked :library :add :clear :like :fav",
-    ":now :queue :lists :albums :help :back",
+    ":now :queue :lists :albums :help :back :zen",
     ":setup :login",
 ];
 
