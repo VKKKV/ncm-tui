@@ -126,12 +126,13 @@ impl Screen {
             let min_side = GUTTER + RAIL_WIDTH + COLUMN_GAP;
             let max_side = GUTTER + MAX_COVER + COLUMN_GAP;
             let target_center = (body.width / 2).max(MIN_CENTER);
-            let side = (body.width.saturating_sub(target_center) / 2).clamp(min_side, max_side);
-            let (left_zone, rest) = take_cols(body, side);
-            let (center, right_zone) =
-                take_cols(rest, body.width.saturating_sub(side.saturating_mul(2)));
+            let right_side =
+                (body.width.saturating_sub(target_center) / 2).clamp(min_side, max_side);
+            let left_zone_width = GUTTER + RAIL_WIDTH + COLUMN_GAP;
+            let (left_zone, rest) = take_cols(body, left_zone_width);
+            let (center, right_zone) = take_cols(rest, rest.width.saturating_sub(right_side));
             let (_, left_inner) = take_cols(left_zone, GUTTER);
-            let (rail, _) = take_cols(left_inner, left_inner.width.saturating_sub(COLUMN_GAP));
+            let (rail, _) = take_cols(left_inner, RAIL_WIDTH);
             let covers = if area.width >= COMPACT {
                 let (_, right_inner) = take_cols(right_zone, COLUMN_GAP);
                 let (covers, _) = take_cols(right_inner, right_inner.width.saturating_sub(GUTTER));
