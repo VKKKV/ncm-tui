@@ -122,6 +122,17 @@ pub(super) fn body(frame: &mut Frame, content: Rect, view: &View<'_>) {
         frame.render_widget(Line::styled("No lyrics available", MUTED), row(content, 0));
         return;
     }
+    lyrics(frame, content, view);
+}
+
+pub(super) fn lyrics(frame: &mut Frame, content: Rect, view: &View<'_>) {
+    if content.is_empty() {
+        return;
+    }
+    if view.lyrics.is_empty() {
+        frame.render_widget(Line::styled("No lyrics available", MUTED), row(content, 0));
+        return;
+    }
     let next = view
         .lyrics
         .partition_point(|lyric| lyric.at <= view.elapsed);

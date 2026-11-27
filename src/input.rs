@@ -23,6 +23,7 @@ pub enum Action {
     Command(String),
     Zen,
     EnterZen,
+    ZenFace,
     Toggle,
     Next(i32),
     Prev(i32),
@@ -99,6 +100,7 @@ const COMMANDS: &[&str] = &[
     "setup",
     "tab",
     "vol",
+    "zen",
 ];
 
 #[derive(Default)]

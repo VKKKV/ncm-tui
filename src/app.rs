@@ -175,6 +175,7 @@ pub type BackendFactory = Box<dyn FnMut() -> Result<Box<dyn Backend>, Error>>;
 pub struct App {
     tab: usize,
     zen: bool,
+    zen_cover: bool,
     rail: usize,
     rail_focused: bool,
     selected: [usize; TAB_COUNT],
@@ -292,6 +293,7 @@ impl App {
         let mut app = Self {
             tab: 0,
             zen: false,
+            zen_cover: false,
             rail: 0,
             rail_focused: false,
             selected: [0; TAB_COUNT],
@@ -386,6 +388,7 @@ impl App {
         View {
             tab: self.tab,
             zen: self.zen,
+            zen_cover: self.zen_cover,
             rail_selection: self.rail,
             rail_focused: self.rail_focused,
             mode: if zen_view && self.input.mode() == "NORMAL" {
@@ -643,6 +646,7 @@ impl App {
             | (KeyCode::Up, _) => Some(Action::AdjustVolume(5)),
             (KeyCode::Char('h'), KeyModifiers::SHIFT) => Some(Action::AdjustSeek(-5)),
             (KeyCode::Char('l'), KeyModifiers::SHIFT) => Some(Action::AdjustSeek(5)),
+            (KeyCode::Tab, KeyModifiers::NONE) => Some(Action::ZenFace),
             (KeyCode::Char('z'), KeyModifiers::NONE) | (KeyCode::Esc, KeyModifiers::NONE) => {
                 Some(Action::Back)
             }
@@ -736,6 +740,7 @@ impl App {
     fn enter_setup(&mut self, reason: String) {
         self.epoch = self.epoch.wrapping_add(1);
         self.zen = false;
+        self.zen_cover = false;
         self.status = BackendStatus::Setup(reason);
         self.probed = false;
         self.session_ready = false;
@@ -2587,6 +2592,11 @@ impl App {
             Action::Command(command) => self.command(&command),
             Action::Zen => self.set_zen(!self.zen),
             Action::EnterZen => self.set_zen(true),
+            Action::ZenFace => {
+                if self.zen {
+                    self.zen_cover = !self.zen_cover;
+                }
+            }
             Action::Toggle => self.toggle_playback(),
             Action::Next(_) if matches!(self.flow, PlaybackFlow::Shuffle(_)) => {
                 self.desired_paused = None;
@@ -2665,6 +2675,9 @@ impl App {
             return;
         }
         self.zen = active;
+        if active {
+            self.zen_cover = false;
+        }
         self.info_overlay = None;
         self.input.cancel();
         if active && self.tab == HELP {
@@ -3352,6 +3365,7 @@ impl App {
             "album" if arg.is_empty() => self.open_selected_album(),
             "album" => self.message = Some("Usage: :album [current]".into()),
             "login" | "setup" => self.setup = true,
+            "zen" => self.set_zen(!self.zen),
             "refresh" => self.refresh(),
             _ => self.message = Some(format!("Unknown or incomplete command: :{verb}")),
         }

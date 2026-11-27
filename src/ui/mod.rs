@@ -5,6 +5,7 @@ mod overlay;
 mod status;
 mod tabs;
 mod theme;
+mod zen;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -20,6 +21,7 @@ use crate::model::{BackendStatus, Lyric, Playback};
 pub struct View<'a> {
     pub tab: usize,
     pub zen: bool,
+    pub zen_cover: bool,
     pub rail_selection: usize,
     pub rail_focused: bool,
     pub mode: &'a str,
@@ -237,18 +239,31 @@ pub fn draw(frame: &mut Frame, view: &View<'_>) {
     let screen = Screen::new(area, show_setup || view.tab != 5);
     frame.render_widget(Block::default().style(Style::new().bg(theme::BG)), area);
     frame.render_widget(theme::rule(screen.rule.width), screen.rule);
-    tabs::draw(frame, screen.rail, view, area.width < HORIZONTAL);
-    if view.track_overlay.is_none() {
-        cover::sidebar(frame, screen.covers, area.width >= WIDE, view);
-    }
     status::bottom(frame, screen.bottom, view);
 
     if show_setup {
+        tabs::draw(frame, screen.rail, view, area.width < HORIZONTAL);
+        if view.track_overlay.is_none() {
+            cover::sidebar(frame, screen.covers, area.width >= WIDE, view);
+        }
         lists::setup(frame, screen.center, view);
     } else if view.tab == 5 {
+        tabs::draw(frame, screen.rail, view, area.width < HORIZONTAL);
         let content = help_status(frame, screen.center, view);
         lists::help(frame, content, view);
+    } else if view.zen {
+        let body = Rect::new(
+            area.x,
+            screen.rule.bottom(),
+            area.width,
+            screen.bottom.y.saturating_sub(screen.rule.bottom()),
+        );
+        zen::draw(frame, body, view);
     } else {
+        tabs::draw(frame, screen.rail, view, area.width < HORIZONTAL);
+        if view.track_overlay.is_none() {
+            cover::sidebar(frame, screen.covers, area.width >= WIDE, view);
+        }
         let feedback = matches!(
             view.status,
             BackendStatus::Error(_) | BackendStatus::Setup(_)
