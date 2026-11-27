@@ -37,10 +37,10 @@ pub struct AudioState {
     pub playing: bool,
     pub volume: u8,
     pub idle: bool,
+    pub disconnected: bool,
 }
 
 pub trait Audio: Send {
-    fn play(&mut self, url: &str, start: f64) -> Result<(), Error>;
     fn load(&mut self, url: &str, start: f64, paused: bool) -> Result<(), Error>;
     fn pause(&mut self) -> Result<(), Error>;
     fn resume(&mut self) -> Result<(), Error>;
@@ -88,6 +88,7 @@ pub struct Mpv {
     request_id: u64,
     volume: u8,
     load: FileLoad,
+    disconnected: bool,
 }
 
 impl Default for Mpv {
@@ -100,6 +101,7 @@ impl Default for Mpv {
             request_id: 0,
             volume: 100,
             load: FileLoad::default(),
+            disconnected: false,
         }
     }
 }
@@ -189,6 +191,7 @@ impl Mpv {
             .map_err(Error::Process)?;
         self.reader = Some(BufReader::new(stream));
         self.set_volume(self.volume)?;
+        self.disconnected = false;
         Ok(())
     }
 
@@ -302,6 +305,7 @@ impl Mpv {
     }
 
     fn shutdown(&mut self) {
+        self.disconnected |= self.child.is_some() || self.reader.is_some();
         if let Some(reader) = self.reader.as_mut() {
             let _ = reader.get_mut().write_all(b"{\"command\":[\"quit\"]}\n");
         }
@@ -315,10 +319,6 @@ impl Mpv {
 }
 
 impl Audio for Mpv {
-    fn play(&mut self, url: &str, start: f64) -> Result<(), Error> {
-        self.load(url, start, false)
-    }
-
     fn load(&mut self, url: &str, start: f64, paused: bool) -> Result<(), Error> {
         self.ensure()?;
         if paused {
@@ -355,12 +355,12 @@ impl Audio for Mpv {
     }
 
     fn pause(&mut self) -> Result<(), Error> {
-        self.command(vec![json!("set_property"), json!("pause"), json!(true)])
+        self.connected_command(vec![json!("set_property"), json!("pause"), json!(true)])
             .map(|_| ())
     }
 
     fn resume(&mut self) -> Result<(), Error> {
-        self.command(vec![json!("set_property"), json!("pause"), json!(false)])
+        self.connected_command(vec![json!("set_property"), json!("pause"), json!(false)])
             .map(|_| ())
     }
 
@@ -378,7 +378,7 @@ impl Audio for Mpv {
             self.shutdown();
             return Ok(());
         }
-        self.command(vec![json!("stop")]).map(|_| ())
+        self.connected_command(vec![json!("stop")]).map(|_| ())
     }
 
     fn state(&mut self) -> Result<AudioState, Error> {
@@ -386,6 +386,7 @@ impl Audio for Mpv {
             return Ok(AudioState {
                 volume: self.volume,
                 idle: true,
+                disconnected: self.disconnected,
                 ..AudioState::default()
             });
         }
@@ -411,6 +412,7 @@ impl Audio for Mpv {
             playing: !pause && !idle,
             volume,
             idle,
+            disconnected: false,
         })
     }
 }

@@ -19,7 +19,6 @@ pub enum Request {
     Prev(u32),
     Seek(f64),
     Volume(u8),
-    Queue,
     Add(Track),
     Remove(usize),
     Move(usize, usize),
@@ -45,9 +44,16 @@ pub enum Request {
 }
 
 #[derive(Debug, Clone)]
+pub struct PlaybackSnapshot {
+    pub playback: Playback,
+    pub queue: Vec<Track>,
+    pub disconnected: bool,
+}
+
+#[derive(Debug, Clone)]
 pub enum Reply {
     Status(BackendStatus),
-    State(Box<Playback>),
+    State(Box<PlaybackSnapshot>),
     Tracks(Vec<Track>),
     Playlists(Vec<Playlist>),
     Albums(Vec<Album>),

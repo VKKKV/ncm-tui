@@ -12,7 +12,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui_image::picker::Picker;
 
 use crate::{
-    backend::{Backend, Error, Reply, Request},
+    backend::{Backend, Error, PlaybackSnapshot, Reply, Request},
     cover::{Art, CoverHub},
     daily::DailyGate,
     input::{Action, Input},
@@ -870,7 +870,6 @@ impl App {
             | Request::RestoreSession(_)
             | Request::Search(_)
             | Request::SearchPlaylist(_)
-            | Request::Queue
             | Request::Lyrics(_)
             | Request::Daily
             | Request::Favorites
@@ -975,7 +974,6 @@ impl App {
                         self.maybe_autoplay_daily();
                     }
                     self.refresh_state();
-                    self.enqueue(Queue, 0);
                     self.enqueue(LikedIds, 0);
                     if matches!(self.tab, PLAYLISTS | ALBUMS) {
                         self.load_lists();
@@ -984,14 +982,9 @@ impl App {
             }
             (RestoreSession(session), Ok(Reply::State(state))) => {
                 if !self.session_superseded {
-                    self.queue = session.queue;
                     self.playlist_source = session.playlist_source;
                     self.session_ready = true;
-                    let tracks = self.queue.clone();
-                    self.remember_tracks(&tracks);
-                    self.update_playback(*state, now);
-                    self.update_rows();
-                    self.prefetch_upcoming_covers();
+                    self.update_snapshot(*state, now);
                     self.session_save_at = None;
                     self.message = Some(if self.playback.track.is_some() {
                         "Resumed last session · Space to play".into()
@@ -1000,28 +993,12 @@ impl App {
                     });
                 }
             }
-            (State, Ok(Reply::State(state))) => self.update_playback(*state, now),
+            (State, Ok(Reply::State(state))) => self.update_snapshot(*state, now),
             (Search(_), Ok(Reply::Tracks(tracks))) => {
                 self.remember_tracks(&tracks);
                 self.songs = tracks;
                 self.notices[SEARCH] = self.songs.is_empty().then_some("No matching songs".into());
                 self.update_rows();
-            }
-            (Queue, Ok(Reply::Tracks(tracks))) => {
-                let changed = self.queue.len() != tracks.len()
-                    || self
-                        .queue
-                        .iter()
-                        .zip(&tracks)
-                        .any(|(left, right)| !same_track(left, right));
-                self.remember_tracks(&tracks);
-                self.queue = tracks;
-                self.notices[QUEUE] = None;
-                self.update_rows();
-                self.prefetch_upcoming_covers();
-                if changed {
-                    self.mark_session_dirty(now);
-                }
             }
             (PlaylistTracks(_), Ok(Reply::Tracks(tracks))) => {
                 self.remember_tracks(&tracks);
@@ -1222,7 +1199,6 @@ impl App {
                 self.last_played = Some(track);
                 self.set_playlist_source(None);
                 self.refresh_state();
-                self.enqueue(Queue, 0);
             }
             (StartDaily(started), Ok(Reply::Ack)) => {
                 if let PlaybackFlow::StartingDaily {
@@ -1274,7 +1250,6 @@ impl App {
                 self.last_played = None;
                 self.set_playlist_source(None);
                 self.refresh_state();
-                self.enqueue(Queue, 0);
             }
             (StartPlaylist(list), Ok(Reply::Ack)) => {
                 if matches!(
@@ -1287,7 +1262,6 @@ impl App {
                 self.message = Some("Playlist started in sequential mode".into());
                 self.last_played = None;
                 self.refresh_state();
-                self.enqueue(Queue, 0);
             }
             (Like(id, liked), Ok(Reply::Ack)) => {
                 if !self.has_pending_like(&id) {
@@ -1337,7 +1311,6 @@ impl App {
                 self.last_played = None;
                 self.set_playlist_source(None);
                 self.refresh_state();
-                self.enqueue(Queue, 0);
             }
             (PlayStandalone(_), Ok(Reply::Ack)) => {
                 if let PlaybackFlow::Shuffle(session) = &mut self.flow
@@ -1350,18 +1323,15 @@ impl App {
                     self.set_playlist_source(None);
                 }
                 self.refresh_state();
-                self.enqueue(Queue, 0);
             }
             (Next(_) | Prev(_), Ok(Reply::Ack)) => {
                 self.last_played = None;
                 self.refresh_state();
-                self.enqueue(Queue, 0);
             }
             (Clear, Ok(Reply::Ack)) => {
                 self.set_playlist_source(None);
                 self.message = Some("Queue updated".into());
                 self.refresh_state();
-                self.enqueue(Queue, 0);
             }
             (
                 Add(_) | Remove(_) | Move(_, _) | AppendPlaylist(_) | AppendAlbum(_),
@@ -1369,7 +1339,6 @@ impl App {
             ) => {
                 self.message = Some("Queue updated".into());
                 self.refresh_state();
-                self.enqueue(Queue, 0);
             }
             (ToggleLike(_), Ok(Reply::Liked(id, liked))) => {
                 self.apply_liked_id(&id, liked);
@@ -1405,11 +1374,24 @@ impl App {
             self.enter_setup(reason);
             return;
         }
+        if matches!(
+            request,
+            Request::Play(_)
+                | Request::PlayStandalone(_)
+                | Request::StartDaily(_)
+                | Request::StartPlaylist(_)
+                | Request::StartAlbum(_)
+                | Request::Next(_)
+                | Request::Prev(_)
+                | Request::Remove(_)
+                | Request::Clear
+        ) {
+            self.refresh_state();
+        }
         match request {
             Request::Probe => self.status = BackendStatus::Error(text),
             Request::RestoreSession(_) => {
                 self.session_ready = true;
-                self.enqueue(Request::Queue, 0);
                 self.refresh_state();
                 self.message = Some(format!("Session resume failed: {text}"));
             }
@@ -1427,7 +1409,6 @@ impl App {
                 self.status = BackendStatus::Error(text);
             }
             Request::Search(_) => self.notices[SEARCH] = Some(text),
-            Request::Queue => self.notices[QUEUE] = Some(text),
             Request::Daily => {
                 if matches!(
                     self.flow,
@@ -1575,6 +1556,23 @@ impl App {
         self.update_art();
     }
 
+    fn update_snapshot(&mut self, snapshot: PlaybackSnapshot, now: Instant) {
+        let PlaybackSnapshot {
+            playback,
+            queue,
+            disconnected,
+        } = snapshot;
+        if self.queue != queue {
+            self.remember_tracks(&queue);
+            self.queue = queue;
+            self.mark_session_dirty(now);
+        }
+        self.update_playback(playback, now);
+        if disconnected {
+            self.status = BackendStatus::Error("mpv disconnected".into());
+        }
+    }
+
     fn update_playback(&mut self, mut playback: Playback, now: Instant) {
         if let Some(track) = &mut playback.track {
             let known = if track.id.is_empty() {
@@ -1637,9 +1635,6 @@ impl App {
             {
                 self.enqueue(Request::Lyrics(track.like_id().to_owned()), 0);
             }
-        }
-        if changed_track || self.playback.queue_len != playback.queue_len {
-            self.enqueue(Request::Queue, 0);
         }
         if self.probed
             && matches!(
@@ -2432,9 +2427,6 @@ impl App {
         if tab == HELP && self.help_offset != 0 {
             self.help_offset = self.help_offset.min(self.help_max_offset());
         }
-        if tab == QUEUE {
-            self.enqueue(Request::Queue, 0);
-        }
         if matches!(tab, PLAYLISTS | ALBUMS) && !self.lists_opened {
             self.load_lists();
         }
@@ -3211,9 +3203,6 @@ impl App {
         self.setup = false;
         self.refresh_state();
         match self.tab {
-            0 | QUEUE => {
-                self.enqueue(Request::Queue, 0);
-            }
             SEARCH if !self.query.is_empty() => self.search(self.query.clone(), false),
             PLAYLISTS => {
                 self.load_lists();
