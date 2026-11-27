@@ -173,7 +173,30 @@ impl ArtSlot {
 
 pub type BackendFactory = Box<dyn FnMut() -> Result<Box<dyn Backend>, Error>>;
 
+struct PlaybackState {
+    snapshot: Playback,
+    sampled: Instant,
+    queue: Vec<Track>,
+    playlist_source: Option<Playlist>,
+}
+
+impl PlaybackState {
+    fn position(&self, now: Instant) -> f64 {
+        let ahead = if self.snapshot.playing {
+            now.saturating_duration_since(self.sampled).as_secs_f64()
+        } else {
+            0.0
+        };
+        let position = (self.snapshot.position + ahead).max(0.0);
+        match self.snapshot.track.as_ref().map(|track| track.duration) {
+            Some(duration) if duration > 0.0 => position.min(duration),
+            _ => position,
+        }
+    }
+}
+
 pub struct App {
+    playing: PlaybackState,
     tab: usize,
     zen: bool,
     zen_cover: bool,
@@ -188,11 +211,8 @@ pub struct App {
     status: BackendStatus,
     probed: bool,
     setup: bool,
-    playback: Playback,
-    sampled: Instant,
     lyrics: Vec<Lyric>,
     songs: Vec<Track>,
-    queue: Vec<Track>,
     daily: Vec<Track>,
     favorites: Vec<Playlist>,
     saved_playlists: Vec<Playlist>,
@@ -213,7 +233,6 @@ pub struct App {
     last_saved_session: Option<Session>,
     flow: PlaybackFlow,
     flow_ticket: u64,
-    playlist_source: Option<Playlist>,
     buffer: BufferState,
     progress: Option<ProgressSample>,
     rows: [Vec<Row>; TAB_COUNT],
@@ -293,6 +312,12 @@ impl App {
                 Err(error) => (None, Some(error), None),
             };
         let mut app = Self {
+            playing: PlaybackState {
+                snapshot: Playback::default(),
+                sampled: now,
+                queue: Vec::new(),
+                playlist_source: None,
+            },
             tab: 0,
             zen: false,
             zen_cover: false,
@@ -307,11 +332,8 @@ impl App {
             status: BackendStatus::Checking,
             probed: false,
             setup: false,
-            playback: Playback::default(),
-            sampled: now,
             lyrics: Vec::new(),
             songs: Vec::new(),
-            queue: Vec::new(),
             daily: Vec::new(),
             favorites: Vec::new(),
             saved_playlists: Vec::new(),
@@ -332,7 +354,6 @@ impl App {
             last_saved_session,
             flow: PlaybackFlow::Idle,
             flow_ticket: 0,
-            playlist_source: None,
             buffer: BufferState::Idle,
             progress: None,
             rows: Default::default(),
@@ -401,8 +422,8 @@ impl App {
             },
             editor: self.input.editor(),
             status: &self.status,
-            playback: &self.playback,
-            elapsed: self.position(now),
+            playback: &self.playing.snapshot,
+            elapsed: self.playing.position(now),
             lyrics: &self.lyrics,
             rows,
             selected: self.selected[self.tab],
@@ -493,27 +514,15 @@ impl App {
             playable: overlay.track.playable,
             liked: self.track_liked_state(&overlay.track),
             source: &overlay.source,
-            quality: self.playback.quality.as_ref().filter(|_| {
-                self.playback
+            quality: self.playing.snapshot.quality.as_ref().filter(|_| {
+                self.playing
+                    .snapshot
                     .track
                     .as_ref()
                     .is_some_and(|track| track.id == overlay.track.id)
             }),
             art,
         })
-    }
-
-    fn position(&self, now: Instant) -> f64 {
-        let ahead = if self.playback.playing {
-            now.saturating_duration_since(self.sampled).as_secs_f64()
-        } else {
-            0.0
-        };
-        let position = (self.playback.position + ahead).max(0.0);
-        match self.playback.track.as_ref().map(|track| track.duration) {
-            Some(duration) if duration > 0.0 => position.min(duration),
-            _ => position,
-        }
     }
 
     pub fn tick(&mut self, now: Instant) -> bool {
@@ -764,10 +773,10 @@ impl App {
         self.spinner_frame = None;
         self.jobs.clear();
         self.lists_opened = false;
-        self.playback = Playback::default();
+        self.playing.snapshot = Playback::default();
         self.lyrics.clear();
         self.songs.clear();
-        self.queue.clear();
+        self.playing.queue.clear();
         self.daily.clear();
         self.favorites.clear();
         self.saved_playlists.clear();
@@ -780,7 +789,7 @@ impl App {
         self.info_overlay = None;
         self.last_played = None;
         self.cancel_flow();
-        self.playlist_source = None;
+        self.playing.playlist_source = None;
         self.buffer = BufferState::Idle;
         self.progress = None;
         self.update_rows();
@@ -961,7 +970,7 @@ impl App {
         let generation = work.generation;
         if (matches!(request, Search(_)) && generation != self.generation)
             || (matches!(request, SearchPlaylist(_)) && generation != self.playlist_generation)
-            || matches!(&request, Lyrics(id) if self.playback.track.as_ref().is_none_or(|track| track.like_id() != id))
+            || matches!(&request, Lyrics(id) if self.playing.snapshot.track.as_ref().is_none_or(|track| track.like_id() != id))
         {
             return;
         }
@@ -995,11 +1004,11 @@ impl App {
             }
             (RestoreSession(session), Ok(Reply::State(state))) => {
                 if !self.session_superseded {
-                    self.playlist_source = session.playlist_source;
+                    self.playing.playlist_source = session.playlist_source;
                     self.session_ready = true;
                     self.update_snapshot(*state, now);
                     self.session_save_at = None;
-                    self.message = Some(if self.playback.track.is_some() {
+                    self.message = Some(if self.playing.snapshot.track.is_some() {
                         "Resumed last session · Space to play".into()
                     } else {
                         "Resumed last queue".into()
@@ -1280,12 +1289,13 @@ impl App {
                 if !self.has_pending_like(&id) {
                     self.apply_liked_id(&id, liked);
                     if self
-                        .playback
+                        .playing
+                        .snapshot
                         .track
                         .as_ref()
                         .is_some_and(|track| track.like_id() == id)
                     {
-                        self.playback.liked = Some(liked);
+                        self.playing.snapshot.liked = Some(liked);
                     }
                     self.update_rows();
                 }
@@ -1307,10 +1317,10 @@ impl App {
                         }
                     }
                 }
-                if let Some(track) = self.playback.track.as_ref()
+                if let Some(track) = self.playing.snapshot.track.as_ref()
                     && !track.like_id().is_empty()
                 {
-                    self.playback.liked = Some(self.liked_ids.contains(track.like_id()));
+                    self.playing.snapshot.liked = Some(self.liked_ids.contains(track.like_id()));
                 }
                 self.update_rows();
             }
@@ -1356,12 +1366,13 @@ impl App {
             (ToggleLike(_), Ok(Reply::Liked(id, liked))) => {
                 self.apply_liked_id(&id, liked);
                 if self
-                    .playback
+                    .playing
+                    .snapshot
                     .track
                     .as_ref()
                     .is_some_and(|track| track.like_id() == id)
                 {
-                    self.playback.liked = Some(liked);
+                    self.playing.snapshot.liked = Some(liked);
                 }
                 self.update_rows();
                 self.message = Some(if liked {
@@ -1416,7 +1427,10 @@ impl App {
                         | Error::Exit(_)
                         | Error::InvalidResponse(_)
                 );
-                if transient && self.playback.playing && matches!(self.buffer, BufferState::Idle) {
+                if transient
+                    && self.playing.snapshot.playing
+                    && matches!(self.buffer, BufferState::Idle)
+                {
                     self.pause_for_buffer(now, "Network stall detected: paused for buffering");
                 }
                 self.status = BackendStatus::Error(text);
@@ -1479,7 +1493,7 @@ impl App {
                     PlaybackFlow::Shuffle(session) if session.ticket == generation
                 ) {
                     self.flow = PlaybackFlow::Idle;
-                    if self.playback.track.is_none() {
+                    if self.playing.snapshot.track.is_none() {
                         self.set_playlist_source(None);
                     }
                 }
@@ -1508,13 +1522,14 @@ impl App {
                         self.liked_ids.insert(id.clone());
                     }
                     if self
-                        .playback
+                        .playing
+                        .snapshot
                         .track
                         .as_ref()
                         .is_some_and(|track| track.like_id() == id)
-                        && self.playback.liked == Some(*liked)
+                        && self.playing.snapshot.liked == Some(*liked)
                     {
-                        self.playback.liked = Some(!liked);
+                        self.playing.snapshot.liked = Some(!liked);
                     }
                     self.update_rows();
                 }
@@ -1528,7 +1543,7 @@ impl App {
             }
             Request::Move(from, to) => {
                 if self.selected[QUEUE] == *to {
-                    self.selected[QUEUE] = (*from).min(self.queue.len().saturating_sub(1));
+                    self.selected[QUEUE] = (*from).min(self.playing.queue.len().saturating_sub(1));
                 }
                 self.message = Some(text);
             }
@@ -1575,9 +1590,9 @@ impl App {
             queue,
             disconnected,
         } = snapshot;
-        if self.queue != queue {
+        if self.playing.queue != queue {
             self.remember_tracks(&queue);
-            self.queue = queue;
+            self.playing.queue = queue;
             self.mark_session_dirty(now);
         }
         self.update_playback(playback, now);
@@ -1628,7 +1643,7 @@ impl App {
         } else {
             self.last_played = None;
         }
-        let changed_track = match (&self.playback.track, &playback.track) {
+        let changed_track = match (&self.playing.snapshot.track, &playback.track) {
             (Some(old), Some(new)) if old.id.is_empty() && new.id.is_empty() => {
                 old.title != new.title
             }
@@ -1669,10 +1684,10 @@ impl App {
                 self.apply_liked_id(track.like_id(), liked);
             }
         }
-        let changed_index = self.playback.queue_index != playback.queue_index;
-        let changed_volume = self.playback.volume != playback.volume;
-        self.playback = playback;
-        self.sampled = now;
+        let changed_index = self.playing.snapshot.queue_index != playback.queue_index;
+        let changed_volume = self.playing.snapshot.volume != playback.volume;
+        self.playing.snapshot = playback;
+        self.playing.sampled = now;
         self.observe_progress(now);
         self.update_daily_chain(now);
         self.update_shuffle_session(now);
@@ -1693,8 +1708,8 @@ impl App {
         else {
             return;
         };
-        let Some(track) = self.playback.track.as_ref() else {
-            if *last_seen || (*seen && self.playback.queue_len == Some(0)) {
+        let Some(track) = self.playing.snapshot.track.as_ref() else {
+            if *last_seen || (*seen && self.playing.snapshot.queue_len == Some(0)) {
                 self.finish_daily_chain();
             } else if grace.is_some_and(|until| now >= until) {
                 self.flow = PlaybackFlow::Idle;
@@ -1716,9 +1731,9 @@ impl App {
         }
         let last_playing = *last_seen && last.as_ref().is_some_and(|last| same_track(last, track));
         if last_playing
-            && !self.playback.playing
+            && !self.playing.snapshot.playing
             && track.duration > 0.0
-            && self.playback.position >= (track.duration - 0.75).max(0.0)
+            && self.playing.snapshot.position >= (track.duration - 0.75).max(0.0)
         {
             self.finish_daily_chain();
         }
@@ -1726,16 +1741,16 @@ impl App {
 
     fn observe_progress(&mut self, now: Instant) {
         if !matches!(self.buffer, BufferState::Idle)
-            || !self.playback.playing
-            || self.playback.track.is_none()
+            || !self.playing.snapshot.playing
+            || self.playing.snapshot.track.is_none()
             || self.near_end()
         {
-            if !self.playback.playing {
+            if !self.playing.snapshot.playing {
                 self.progress = None;
             }
             return;
         }
-        let position = self.playback.position;
+        let position = self.playing.snapshot.position;
         match self.progress {
             None => self.progress = Some(ProgressSample { position, at: now }),
             Some(sample) if (position - sample.position).abs() > 0.25 => {
@@ -1765,10 +1780,11 @@ impl App {
                 }
             }
             BufferState::Probing { deadline, position } => {
-                if self.playback.playing && self.playback.position > position + 0.25 {
+                if self.playing.snapshot.playing && self.playing.snapshot.position > position + 0.25
+                {
                     self.buffer = BufferState::Idle;
                     self.progress = Some(ProgressSample {
-                        position: self.playback.position,
+                        position: self.playing.snapshot.position,
                         at: now,
                     });
                     self.message = Some("Playback resumed".into());
@@ -1786,7 +1802,7 @@ impl App {
     fn pause_for_buffer(&mut self, now: Instant, message: &str) {
         self.buffer = BufferState::Paused {
             retry_at: now + BUFFER_RETRY,
-            position: self.playback.position,
+            position: self.playing.snapshot.position,
         };
         self.progress = None;
         self.enqueue(Request::Pause, BUFFER_TOGGLE);
@@ -1803,8 +1819,8 @@ impl App {
     }
 
     fn near_end(&self) -> bool {
-        self.playback.track.as_ref().is_some_and(|track| {
-            track.duration > 0.0 && self.playback.position >= track.duration - 1.0
+        self.playing.snapshot.track.as_ref().is_some_and(|track| {
+            track.duration > 0.0 && self.playing.snapshot.position >= track.duration - 1.0
         })
     }
 
@@ -1845,16 +1861,16 @@ impl App {
     }
 
     fn set_playlist_source(&mut self, playlist: Option<Playlist>) {
-        if self.playlist_source != playlist {
-            self.playlist_source = playlist;
+        if self.playing.playlist_source != playlist {
+            self.playing.playlist_source = playlist;
             self.update_rows();
             self.mark_session_dirty(Instant::now());
         }
     }
 
     fn active_playing_playlist(&self) -> Option<&Playlist> {
-        self.playback.track.as_ref()?;
-        self.playlist_source.as_ref()
+        self.playing.snapshot.track.as_ref()?;
+        self.playing.playlist_source.as_ref()
     }
 
     fn active_playlist_id(&self) -> Option<&str> {
@@ -1969,7 +1985,8 @@ impl App {
                         .map(|album| album.title.as_str())
                 })
         } else {
-            self.playback
+            self.playing
+                .snapshot
                 .track
                 .as_ref()
                 .map(|track| track.title.as_str())
@@ -1986,7 +2003,8 @@ impl App {
                 .get(self.selected[ALBUMS])
                 .and_then(|album| self.resolve_album_cover(album, None));
         }
-        self.playback
+        self.playing
+            .snapshot
             .track
             .as_ref()
             .and_then(|track| self.resolve_track_cover(track))
@@ -2010,11 +2028,13 @@ impl App {
 
     fn prefetch_upcoming_covers(&self) {
         let start = self
-            .playback
+            .playing
+            .snapshot
             .queue_index
             .or_else(|| {
-                self.playback.track.as_ref().and_then(|current| {
-                    self.queue
+                self.playing.snapshot.track.as_ref().and_then(|current| {
+                    self.playing
+                        .queue
                         .iter()
                         .position(|track| same_track(track, current))
                 })
@@ -2022,8 +2042,8 @@ impl App {
             .unwrap_or(0);
         let mut seen_albums = HashSet::new();
         let mut seen_urls = HashSet::new();
-        let current = self.playback.track.iter();
-        let upcoming = self.queue.iter().skip(start).take(4);
+        let current = self.playing.snapshot.track.iter();
+        let upcoming = self.playing.queue.iter().skip(start).take(4);
         for track in current.chain(upcoming) {
             if !track.album_id.is_empty() && !seen_albums.insert(track.album_id.as_str()) {
                 continue;
@@ -2038,7 +2058,7 @@ impl App {
     }
 
     fn update_rows(&mut self) {
-        let current = self.playback.track.clone();
+        let current = self.playing.snapshot.track.clone();
         self.rows[SEARCH] = self
             .songs
             .iter()
@@ -2051,14 +2071,15 @@ impl App {
             })
             .collect();
         self.rows[QUEUE] =
-            self.queue
+            self.playing
+                .queue
                 .iter()
                 .enumerate()
                 .map(|(index, track)| {
                     let mut row = song_row(track, self.is_liked(track));
-                    row.current = self.playback.queue_index.map_or_else(
+                    row.current = self.playing.snapshot.queue_index.map_or_else(
                         || {
-                            self.playback.track.as_ref().is_some_and(|current| {
+                            self.playing.snapshot.track.as_ref().is_some_and(|current| {
                                 !current.id.is_empty() && current.id == track.id
                             })
                         },
@@ -2080,7 +2101,8 @@ impl App {
                 Some(ListEntry::Daily(index)) => self.daily.get(index).map(|track| {
                     let mut row = song_row(track, self.is_liked(track));
                     row.current = self
-                        .playback
+                        .playing
+                        .snapshot
                         .track
                         .as_ref()
                         .is_some_and(|current| same_track(track, current));
@@ -2211,7 +2233,7 @@ impl App {
     }
 
     fn open_current_album(&mut self) {
-        let Some(track) = self.playback.track.clone() else {
+        let Some(track) = self.playing.snapshot.track.clone() else {
             self.message = Some("Nothing is playing".into());
             return;
         };
@@ -2276,13 +2298,14 @@ impl App {
             return None;
         }
         if self
-            .playback
+            .playing
+            .snapshot
             .track
             .as_ref()
             .is_some_and(|playing| playing.like_id() == track.like_id())
-            && self.playback.liked.is_some()
+            && self.playing.snapshot.liked.is_some()
         {
-            return self.playback.liked;
+            return self.playing.snapshot.liked;
         }
         self.is_liked(track)
     }
@@ -2314,12 +2337,13 @@ impl App {
             self.apply_liked_id(&id, liked);
         }
         if self
-            .playback
+            .playing
+            .snapshot
             .track
             .as_ref()
             .is_some_and(|current| current.like_id() == id)
         {
-            self.playback.liked = Some(liked);
+            self.playing.snapshot.liked = Some(liked);
         }
         self.update_rows();
         self.message = Some(if liked {
@@ -2331,7 +2355,7 @@ impl App {
     }
 
     fn toggle_like(&mut self) {
-        let Some(track) = self.playback.track.clone() else {
+        let Some(track) = self.playing.snapshot.track.clone() else {
             self.message = Some("Nothing is playing".into());
             return;
         };
@@ -2390,7 +2414,7 @@ impl App {
         let expected = session.expected.clone();
         let seen = session.seen;
         let grace = session.grace;
-        let Some(track) = self.playback.track.clone() else {
+        let Some(track) = self.playing.snapshot.track.clone() else {
             if seen {
                 self.next_shuffle_track(now);
             } else if grace.is_some_and(|until| now >= until) {
@@ -2404,9 +2428,9 @@ impl App {
         if matches {
             session.seen = true;
             session.grace = None;
-            if !self.playback.playing
+            if !self.playing.snapshot.playing
                 && track.duration > 0.0
-                && self.playback.position >= (track.duration - 0.75).max(0.0)
+                && self.playing.snapshot.position >= (track.duration - 0.75).max(0.0)
             {
                 self.next_shuffle_track(now);
             }
@@ -2610,7 +2634,7 @@ impl App {
             }
             Action::AdjustVolume(delta) => self.adjust_volume(delta),
             Action::AdjustSeek(delta) => {
-                self.seek(self.position(Instant::now()) + f64::from(delta))
+                self.seek(self.playing.position(Instant::now()) + f64::from(delta))
             }
             Action::Add => self.play_selection(true),
             Action::Clear => {
@@ -2737,7 +2761,7 @@ impl App {
         }
         let track = match self.tab {
             SEARCH => self.songs.get(index),
-            0 | QUEUE => self.queue.get(index),
+            0 | QUEUE => self.playing.queue.get(index),
             _ => None,
         };
         if let Some(track) = track {
@@ -2775,7 +2799,9 @@ impl App {
     }
 
     fn toggle_playback(&mut self) {
-        let currently_paused = self.desired_paused.unwrap_or(!self.playback.playing);
+        let currently_paused = self
+            .desired_paused
+            .unwrap_or(!self.playing.snapshot.playing);
         self.set_paused(!currently_paused);
     }
 
@@ -2832,14 +2858,17 @@ impl App {
         {
             self.jobs.pop_back();
         }
-        self.volume(i32::from(previous.unwrap_or(self.playback.volume)).saturating_add(delta));
+        self.volume(
+            i32::from(previous.unwrap_or(self.playing.snapshot.volume)).saturating_add(delta),
+        );
     }
 
     fn seek(&mut self, seconds: f64) {
         if seconds.is_finite() {
             let mut seconds = seconds.max(0.0);
             if let Some(duration) = self
-                .playback
+                .playing
+                .snapshot
                 .track
                 .as_ref()
                 .map(|track| track.duration)
@@ -2848,10 +2877,10 @@ impl App {
                 seconds = seconds.min(duration);
             }
             self.progress = None;
-            self.playback.position = seconds;
-            self.sampled = Instant::now();
+            self.playing.snapshot.position = seconds;
+            self.playing.sampled = Instant::now();
             self.enqueue(Request::Seek(seconds), 0);
-            self.mark_session_dirty(self.sampled);
+            self.mark_session_dirty(self.playing.sampled);
         } else {
             self.message = Some("Seek needs seconds".into());
         }
@@ -2913,7 +2942,7 @@ impl App {
             return;
         };
         if self.tab == 0 {
-            let position = self.position(Instant::now());
+            let position = self.playing.position(Instant::now());
             let found = if direction > 0 {
                 self.lyrics
                     .iter()
@@ -3007,7 +3036,7 @@ impl App {
         let index = self.selected[self.tab];
         match self.tab {
             SEARCH => self.songs.get(index),
-            QUEUE => self.queue.get(index),
+            QUEUE => self.playing.queue.get(index),
             ALBUMS => self
                 .album_view
                 .as_ref()
@@ -3080,7 +3109,7 @@ impl App {
             self.update_art();
             return;
         }
-        if let Some(track) = self.playback.track.clone() {
+        if let Some(track) = self.playing.snapshot.track.clone() {
             let source = self.active_playing_playlist().map_or_else(
                 || "Now Playing".into(),
                 |list| format!("Now Playing · {}", list.title),
@@ -3141,11 +3170,11 @@ impl App {
             self.message = Some("Queue remove is only available on the queue".into());
             return;
         }
-        if self.queue.is_empty() {
+        if self.playing.queue.is_empty() {
             self.message = Some("Queue is empty".into());
             return;
         }
-        let index = self.selected[QUEUE].min(self.queue.len() - 1);
+        let index = self.selected[QUEUE].min(self.playing.queue.len() - 1);
         if self.enqueue(Request::Remove(index), 0) {
             self.message = Some(format!("Removing queue item {}", index + 1));
         }
@@ -3156,13 +3185,13 @@ impl App {
             self.message = Some("Queue move is only available on the queue".into());
             return;
         }
-        if self.queue.is_empty() || delta == 0 {
+        if self.playing.queue.is_empty() || delta == 0 {
             return;
         }
-        let from = self.selected[QUEUE].min(self.queue.len() - 1);
+        let from = self.selected[QUEUE].min(self.playing.queue.len() - 1);
         let to = from
             .saturating_add_signed(delta as isize)
-            .min(self.queue.len() - 1);
+            .min(self.playing.queue.len() - 1);
         if from == to {
             return;
         }
@@ -3272,7 +3301,7 @@ impl App {
             }
             "play" => {
                 self.cancel_buffering();
-                if self.playback.track.is_some() {
+                if self.playing.snapshot.track.is_some() {
                     self.set_paused(false);
                 } else {
                     self.desired_paused = None;
@@ -3324,7 +3353,7 @@ impl App {
                 }
             }
             "seek" => {
-                let current = self.position(Instant::now());
+                let current = self.playing.position(Instant::now());
                 let parsed = if let Some(rest) = arg.strip_prefix('+') {
                     rest.parse::<f64>().ok().map(|n| current + n)
                 } else if let Some(rest) = arg.strip_prefix('-') {
@@ -3376,21 +3405,25 @@ impl App {
 
     fn session_snapshot(&self, now: Instant) -> Session {
         let index = self
-            .playback
+            .playing
+            .snapshot
             .queue_index
-            .filter(|&index| index < self.queue.len());
-        let position = if self.playback.track.is_some() && index.is_some() {
-            self.position(now)
+            .filter(|&index| index < self.playing.queue.len());
+        let position = if self.playing.snapshot.track.is_some() && index.is_some() {
+            self.playing.position(now)
         } else {
             0.0
         };
         Session {
             version: session::VERSION,
-            queue: self.queue.clone(),
+            queue: self.playing.queue.clone(),
             index,
             position,
-            volume: self.desired_volume.unwrap_or(self.playback.volume).min(100),
-            playlist_source: self.playlist_source.clone(),
+            volume: self
+                .desired_volume
+                .unwrap_or(self.playing.snapshot.volume)
+                .min(100),
+            playlist_source: self.playing.playlist_source.clone(),
         }
     }
 
