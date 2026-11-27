@@ -67,7 +67,7 @@ fn zen(frame: &mut Frame, area: Rect, view: &View<'_>) {
         BackendStatus::Checking => Some("checking"),
         BackendStatus::Setup(_) => Some("setup"),
         BackendStatus::Error(_) => Some("error"),
-        BackendStatus::Ready => None,
+        BackendStatus::Ready => view.loading_media.then_some("loading"),
     };
     let face_hint = if view.zen_cover {
         "Tab lyrics"
@@ -121,7 +121,9 @@ pub(super) fn bottom(frame: &mut Frame, area: Rect, view: &View<'_>) {
         zen(frame, area, view);
         return;
     }
-    let playing = if view.buffering {
+    let playing = if view.loading_media {
+        "loading"
+    } else if view.buffering {
         "buffering"
     } else if view.playback.playing {
         "playing"

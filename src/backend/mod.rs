@@ -43,6 +43,22 @@ pub enum Request {
     RestoreSession(Session),
 }
 
+impl Request {
+    pub(crate) fn loads_media(&self) -> bool {
+        matches!(
+            self,
+            Self::Play(_)
+                | Self::PlayStandalone(_)
+                | Self::StartDaily(_)
+                | Self::StartPlaylist(_)
+                | Self::StartAlbum(_)
+                | Self::Next(_)
+                | Self::Prev(_)
+                | Self::RestoreSession(_)
+        )
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PlaybackSnapshot {
     pub playback: Playback,

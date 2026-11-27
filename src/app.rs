@@ -241,6 +241,7 @@ pub struct App {
     jobs: VecDeque<Work>,
     in_flight: bool,
     in_flight_poll: bool,
+    loading_media: bool,
     in_flight_toggle: bool,
     activity_since: Option<Instant>,
     spinner_frame: Option<usize>,
@@ -359,6 +360,7 @@ impl App {
             jobs: VecDeque::new(),
             in_flight: false,
             in_flight_poll: false,
+            loading_media: false,
             in_flight_toggle: false,
             activity_since: None,
             spinner_frame: None,
@@ -421,6 +423,7 @@ impl App {
                 || self.overlay_art.loading,
             spinner: self.spinner_frame.map(|index| SPINNER_FRAMES[index]),
             buffering: !matches!(self.buffer, BufferState::Idle),
+            loading_media: self.loading_media,
             playlist_title: self.playlist_context().map(|list| list.title.as_str()),
             playlist_label: "PLAYLIST",
             album_title: self.album_title(),
@@ -536,6 +539,7 @@ impl App {
             Ok((work, result)) => {
                 self.in_flight = false;
                 self.in_flight_poll = false;
+                self.loading_media = false;
                 self.in_flight_toggle = false;
                 if work.epoch == self.epoch {
                     self.complete(work, result, now);
@@ -571,6 +575,7 @@ impl App {
                     self.next_poll = now + POLL;
                 }
                 let is_toggle = matches!(work.request, Request::Pause | Request::Resume);
+                let loads_media = work.request.loads_media();
                 if self
                     .send
                     .as_ref()
@@ -578,6 +583,7 @@ impl App {
                 {
                     self.in_flight = true;
                     self.in_flight_poll = is_poll;
+                    self.loading_media = loads_media;
                     self.in_flight_toggle = is_toggle;
                 } else {
                     self.next_poll = now + POLL;
@@ -791,6 +797,7 @@ impl App {
     fn disconnect_worker(&mut self) {
         self.in_flight = false;
         self.in_flight_poll = false;
+        self.loading_media = false;
         self.in_flight_toggle = false;
         self.activity_since = None;
         self.spinner_frame = None;

@@ -39,6 +39,7 @@ pub struct View<'a> {
     pub pending: bool,
     pub spinner: Option<char>,
     pub buffering: bool,
+    pub loading_media: bool,
     pub playlist_title: Option<&'a str>,
     pub playlist_label: &'a str,
     pub album_title: Option<&'a str>,
