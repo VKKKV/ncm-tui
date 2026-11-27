@@ -181,6 +181,26 @@ struct PlaybackState {
 }
 
 impl PlaybackState {
+    fn session_snapshot(&self, now: Instant, desired_volume: Option<u8>) -> Session {
+        let index = self
+            .snapshot
+            .queue_index
+            .filter(|&index| index < self.queue.len());
+        let position = if self.snapshot.track.is_some() && index.is_some() {
+            self.position(now)
+        } else {
+            0.0
+        };
+        Session {
+            version: session::VERSION,
+            queue: self.queue.clone(),
+            index,
+            position,
+            volume: desired_volume.unwrap_or(self.snapshot.volume).min(100),
+            playlist_source: self.playlist_source.clone(),
+        }
+    }
+
     fn position(&self, now: Instant) -> f64 {
         let ahead = if self.snapshot.playing {
             now.saturating_duration_since(self.sampled).as_secs_f64()
@@ -244,6 +264,65 @@ impl LibraryState {
     }
 }
 
+struct SessionState {
+    path: PathBuf,
+    resume_enabled: bool,
+    pending_restore: Option<Session>,
+    ready: bool,
+    superseded: bool,
+    save_at: Option<Instant>,
+    notice: Option<String>,
+    last_saved: Option<Session>,
+}
+
+impl SessionState {
+    fn load() -> Self {
+        let path = session::path();
+        let (pending_restore, notice, last_saved) = match session::load(&path) {
+            Ok(Some(session)) => (Some(session.clone()), None, Some(session)),
+            Ok(None) => (None, None, None),
+            Err(error) => (None, Some(error), None),
+        };
+        Self {
+            path,
+            resume_enabled: true,
+            pending_restore,
+            ready: false,
+            superseded: false,
+            save_at: None,
+            notice,
+            last_saved,
+        }
+    }
+
+    fn due(&self, now: Instant) -> bool {
+        self.ready && self.save_at.is_some_and(|save_at| now >= save_at)
+    }
+
+    fn mark_dirty(&mut self, now: Instant) {
+        if self.ready {
+            self.save_at.get_or_insert(now + SESSION_DEBOUNCE);
+        }
+    }
+
+    fn flush(&mut self, snapshot: impl FnOnce() -> Session) {
+        self.save_at = None;
+        if !self.ready {
+            return;
+        }
+        let snapshot = snapshot();
+        if snapshot.queue.is_empty() && self.last_saved.is_none() {
+            return;
+        }
+        if self.last_saved.as_ref() == Some(&snapshot) {
+            return;
+        }
+        if session::save(&self.path, &snapshot).is_ok() {
+            self.last_saved = Some(snapshot);
+        }
+    }
+}
+
 pub struct App {
     library: LibraryState,
     playing: PlaybackState,
@@ -258,6 +337,7 @@ pub struct App {
     help_return: usize,
     viewport: (u16, u16),
     pub quit: bool,
+    session: SessionState,
     status: BackendStatus,
     probed: bool,
     setup: bool,
@@ -266,14 +346,6 @@ pub struct App {
     daily_gate: DailyGate,
     daily_autoplay: bool,
     daily_autoplay_done: bool,
-    session_path: PathBuf,
-    resume_enabled: bool,
-    pending_restore: Option<Session>,
-    session_ready: bool,
-    session_superseded: bool,
-    session_save_at: Option<Instant>,
-    session_notice: Option<String>,
-    last_saved_session: Option<Session>,
     flow: PlaybackFlow,
     flow_ticket: u64,
     buffer: BufferState,
@@ -343,13 +415,7 @@ impl App {
     ) -> io::Result<Self> {
         let (send, recv, worker) = spawn_worker(backend)?;
         let now = Instant::now();
-        let session_path = session::path();
-        let (pending_restore, session_notice, last_saved_session) =
-            match session::load(&session_path) {
-                Ok(Some(session)) => (Some(session.clone()), None, Some(session)),
-                Ok(None) => (None, None, None),
-                Err(error) => (None, Some(error), None),
-            };
+        let session = SessionState::load();
         let mut app = Self {
             library: LibraryState {
                 daily: Vec::new(),
@@ -389,14 +455,7 @@ impl App {
             daily_gate: DailyGate::from_env(),
             daily_autoplay: true,
             daily_autoplay_done: false,
-            session_path,
-            resume_enabled: true,
-            pending_restore,
-            session_ready: false,
-            session_superseded: false,
-            session_save_at: None,
-            session_notice,
-            last_saved_session,
+            session,
             flow: PlaybackFlow::Idle,
             flow_ticket: 0,
             buffer: BufferState::Idle,
@@ -664,8 +723,9 @@ impl App {
             self.spinner_frame = next_frame;
             dirty = true;
         }
-        if self.session_ready && self.session_save_at.is_some_and(|save_at| now >= save_at) {
-            self.flush_session(now);
+        if self.session.due(now) {
+            self.session
+                .flush(|| self.playing.session_snapshot(now, self.desired_volume));
         }
         dirty
     }
@@ -772,9 +832,9 @@ impl App {
     }
 
     pub(crate) fn disable_resume(&mut self) {
-        self.resume_enabled = false;
-        self.pending_restore = None;
-        self.session_notice = None;
+        self.session.resume_enabled = false;
+        self.session.pending_restore = None;
+        self.session.notice = None;
     }
 
     pub(crate) fn busy(&self) -> bool {
@@ -807,8 +867,8 @@ impl App {
         self.zen_cover = false;
         self.status = BackendStatus::Setup(reason);
         self.probed = false;
-        self.session_ready = false;
-        self.session_save_at = None;
+        self.session.ready = false;
+        self.session.save_at = None;
         self.desired_paused = None;
         self.activity_since = None;
         self.spinner_frame = None;
@@ -958,9 +1018,9 @@ impl App {
                 | Request::AppendPlaylist(_)
                 | Request::AppendAlbum(_)
         ) {
-            self.session_superseded = true;
-            self.pending_restore = None;
-            self.session_ready = true;
+            self.session.superseded = true;
+            self.session.pending_restore = None;
+            self.session.ready = true;
             self.jobs
                 .retain(|job| !matches!(job.request, Request::RestoreSession(_)));
         }
@@ -1024,15 +1084,15 @@ impl App {
                     self.status = status;
                     self.probed = true;
                     self.setup = false;
-                    if self.resume_enabled
-                        && !self.session_superseded
-                        && let Some(session) = self.pending_restore.take()
+                    if self.session.resume_enabled
+                        && !self.session.superseded
+                        && let Some(session) = self.session.pending_restore.take()
                     {
                         self.daily_autoplay_done = true;
                         self.enqueue(RestoreSession(session), 0);
                     } else {
-                        self.session_ready = true;
-                        if let Some(msg) = self.session_notice.take() {
+                        self.session.ready = true;
+                        if let Some(msg) = self.session.notice.take() {
                             self.message = Some(msg);
                         }
                         self.maybe_autoplay_daily();
@@ -1045,11 +1105,11 @@ impl App {
                 }
             }
             (RestoreSession(session), Ok(Reply::State(state))) => {
-                if !self.session_superseded {
+                if !self.session.superseded {
                     self.playing.playlist_source = session.playlist_source;
-                    self.session_ready = true;
+                    self.session.ready = true;
                     self.update_snapshot(*state, now);
-                    self.session_save_at = None;
+                    self.session.save_at = None;
                     self.message = Some(if self.playing.snapshot.track.is_some() {
                         "Resumed last session · Space to play".into()
                     } else {
@@ -1470,7 +1530,7 @@ impl App {
         match request {
             Request::Probe => self.status = BackendStatus::Error(text),
             Request::RestoreSession(_) => {
-                self.session_ready = true;
+                self.session.ready = true;
                 self.refresh_state();
                 self.message = Some(format!("Session resume failed: {text}"));
             }
@@ -1649,7 +1709,7 @@ impl App {
         if self.playing.queue != queue {
             self.remember_tracks(&queue);
             self.playing.queue = queue;
-            self.mark_session_dirty(now);
+            self.session.mark_dirty(now);
         }
         self.update_playback(playback, now);
         if disconnected {
@@ -1750,7 +1810,7 @@ impl App {
         self.update_rows();
         self.prefetch_upcoming_covers();
         if changed_track || changed_index || changed_volume {
-            self.mark_session_dirty(now);
+            self.session.mark_dirty(now);
         }
     }
 
@@ -1893,7 +1953,7 @@ impl App {
         if self.playing.playlist_source != playlist {
             self.playing.playlist_source = playlist;
             self.update_rows();
-            self.mark_session_dirty(Instant::now());
+            self.session.mark_dirty(Instant::now());
         }
     }
 
@@ -2192,7 +2252,7 @@ impl App {
     fn maybe_autoplay_daily(&mut self) {
         if !self.daily_autoplay
             || self.daily_autoplay_done
-            || self.pending_restore.is_some()
+            || self.session.pending_restore.is_some()
             || !self.daily_gate.should_play()
             || !matches!(self.status, BackendStatus::Ready)
         {
@@ -2872,7 +2932,7 @@ impl App {
         let value = value.clamp(0, 100) as u8;
         self.desired_volume = Some(value);
         self.enqueue(Request::Volume(value), 0);
-        self.mark_session_dirty(Instant::now());
+        self.session.mark_dirty(Instant::now());
     }
 
     fn finish_volume(&mut self) {
@@ -2925,7 +2985,7 @@ impl App {
             self.playing.snapshot.position = seconds;
             self.playing.sampled = Instant::now();
             self.enqueue(Request::Seek(seconds), 0);
-            self.mark_session_dirty(self.playing.sampled);
+            self.session.mark_dirty(self.playing.sampled);
         } else {
             self.message = Some("Seek needs seconds".into());
         }
@@ -3448,61 +3508,18 @@ impl App {
     }
 
     fn quit_app(&mut self) {
-        self.flush_session(Instant::now());
+        let now = Instant::now();
+        self.session
+            .flush(|| self.playing.session_snapshot(now, self.desired_volume));
         self.quit = true;
-    }
-
-    fn mark_session_dirty(&mut self, now: Instant) {
-        if self.session_ready {
-            self.session_save_at.get_or_insert(now + SESSION_DEBOUNCE);
-        }
-    }
-
-    fn session_snapshot(&self, now: Instant) -> Session {
-        let index = self
-            .playing
-            .snapshot
-            .queue_index
-            .filter(|&index| index < self.playing.queue.len());
-        let position = if self.playing.snapshot.track.is_some() && index.is_some() {
-            self.playing.position(now)
-        } else {
-            0.0
-        };
-        Session {
-            version: session::VERSION,
-            queue: self.playing.queue.clone(),
-            index,
-            position,
-            volume: self
-                .desired_volume
-                .unwrap_or(self.playing.snapshot.volume)
-                .min(100),
-            playlist_source: self.playing.playlist_source.clone(),
-        }
-    }
-
-    fn flush_session(&mut self, now: Instant) {
-        self.session_save_at = None;
-        if !self.session_ready {
-            return;
-        }
-        let snapshot = self.session_snapshot(now);
-        if snapshot.queue.is_empty() && self.last_saved_session.is_none() {
-            return;
-        }
-        if self.last_saved_session.as_ref() == Some(&snapshot) {
-            return;
-        }
-        if session::save(&self.session_path, &snapshot).is_ok() {
-            self.last_saved_session = Some(snapshot);
-        }
     }
 }
 
 impl Drop for App {
     fn drop(&mut self) {
-        self.flush_session(Instant::now());
+        let now = Instant::now();
+        self.session
+            .flush(|| self.playing.session_snapshot(now, self.desired_volume));
         self.send.take();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
