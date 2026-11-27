@@ -573,7 +573,7 @@ impl Backend for NcmApi {
         use Request::*;
         match request {
             Probe => self.probe().map(Reply::Status),
-            State => self.state().map(Reply::State),
+            State => self.state().map(|state| Reply::State(Box::new(state))),
             Search(query) => {
                 json::tracks(&self.api.search(query, Catalog::Songs)?).map(Reply::Tracks)
             }
@@ -841,7 +841,9 @@ impl Backend for NcmApi {
                 self.pending_position = None;
                 Ok(Reply::Ack)
             }
-            RestoreSession(session) => self.restore_session(session).map(Reply::State),
+            RestoreSession(session) => self
+                .restore_session(session)
+                .map(|state| Reply::State(Box::new(state))),
         }
     }
 }

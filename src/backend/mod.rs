@@ -47,7 +47,7 @@ pub enum Request {
 #[derive(Debug, Clone)]
 pub enum Reply {
     Status(BackendStatus),
-    State(Playback),
+    State(Box<Playback>),
     Tracks(Vec<Track>),
     Playlists(Vec<Playlist>),
     Albums(Vec<Album>),

@@ -17,6 +17,7 @@ use super::Error;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(4);
+const LOAD_TIMEOUT: Duration = Duration::from_secs(15);
 const HEADLESS_ARGS: &[&str] = &[
     "--no-video",
     "--no-terminal",
@@ -49,6 +50,36 @@ pub trait Audio: Send {
     fn state(&mut self) -> Result<AudioState, Error>;
 }
 
+#[derive(Default)]
+struct FileLoad {
+    entry: Option<u64>,
+    result: Option<Result<(), String>>,
+}
+
+impl FileLoad {
+    fn observe(&mut self, message: &Value) {
+        let entry = message.get("playlist_entry_id").and_then(Value::as_u64);
+        match message.get("event").and_then(Value::as_str) {
+            Some("start-file") => {
+                self.entry = entry;
+                self.result = None;
+            }
+            Some("file-loaded") if self.entry.is_some() => self.result = Some(Ok(())),
+            Some("end-file")
+                if self.entry.is_some() && self.entry == entry && self.result.is_none() =>
+            {
+                let reason = message
+                    .get("file_error")
+                    .or_else(|| message.get("reason"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown error");
+                self.result = Some(Err(reason.to_owned()));
+            }
+            _ => {}
+        }
+    }
+}
+
 pub struct Mpv {
     child: Option<Child>,
     reader: Option<BufReader<UnixStream>>,
@@ -56,6 +87,7 @@ pub struct Mpv {
     binary: Option<OsString>,
     request_id: u64,
     volume: u8,
+    load: FileLoad,
 }
 
 impl Default for Mpv {
@@ -67,6 +99,7 @@ impl Default for Mpv {
             binary: None,
             request_id: 0,
             volume: 100,
+            load: FileLoad::default(),
         }
     }
 }
@@ -161,6 +194,10 @@ impl Mpv {
 
     fn command(&mut self, command: Vec<Value>) -> Result<Value, Error> {
         self.ensure()?;
+        self.connected_command(command)
+    }
+
+    fn connected_command(&mut self, command: Vec<Value>) -> Result<Value, Error> {
         self.request_id = self.request_id.wrapping_add(1).max(1);
         let id = self.request_id;
         let encoded = json!({"command": command, "request_id": id}).to_string();
@@ -193,7 +230,6 @@ impl Mpv {
             .and_then(|()| reader.get_mut().write_all(b"\n"))
             .map_err(Error::Process)?;
         let deadline = Instant::now() + COMMAND_TIMEOUT;
-        let mut line = String::new();
         loop {
             if Instant::now() >= deadline {
                 return Err(Error::Process(io::Error::new(
@@ -201,22 +237,50 @@ impl Mpv {
                     "mpv IPC response timed out",
                 )));
             }
-            line.clear();
-            let read = reader.read_line(&mut line).map_err(Error::Process)?;
-            if read == 0 {
-                return Err(Error::Exit("mpv closed its IPC socket".to_owned()));
-            }
-            let value: Value = serde_json::from_str(line.trim()).map_err(|error| {
-                Error::InvalidResponse(format!("mpv sent invalid JSON: {error}"))
-            })?;
+            let value = read_message(reader)?;
             if value.get("request_id").and_then(Value::as_u64) == Some(id) {
                 return Ok(value);
             }
+            self.load.observe(&value);
         }
     }
 
+    fn wait_for_load(&mut self, response: Value) -> Result<(), Error> {
+        let expected = response.get("playlist_entry_id").and_then(Value::as_u64);
+        let reader = self
+            .reader
+            .as_mut()
+            .ok_or_else(|| Error::Exit("mpv IPC is not connected".to_owned()))?;
+        let deadline = Instant::now() + LOAD_TIMEOUT;
+        let result = loop {
+            if (expected.is_none() || self.load.entry == expected)
+                && let Some(result) = self.load.result.take()
+            {
+                break result
+                    .map_err(|reason| Error::Exit(format!("mpv could not load media: {reason}")));
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break Err(Error::Exit("mpv media load timed out".into()));
+            }
+            reader
+                .get_mut()
+                .set_read_timeout(Some(remaining))
+                .map_err(Error::Process)?;
+            match read_message(reader) {
+                Ok(value) => self.load.observe(&value),
+                Err(error) => break Err(error),
+            }
+        };
+        reader
+            .get_mut()
+            .set_read_timeout(Some(IO_TIMEOUT))
+            .map_err(Error::Process)?;
+        result
+    }
+
     fn property(&mut self, name: &str) -> Result<Value, Error> {
-        self.command(vec![json!("get_property"), json!(name)])
+        self.connected_command(vec![json!("get_property"), json!(name)])
     }
 
     fn optional_property(&mut self, name: &str) -> Result<Option<Value>, Error> {
@@ -256,30 +320,38 @@ impl Audio for Mpv {
     }
 
     fn load(&mut self, url: &str, start: f64, paused: bool) -> Result<(), Error> {
-        self.command(vec![json!("set_property"), json!("pause"), json!(paused)])?;
+        self.ensure()?;
+        if paused {
+            self.pause()?;
+        }
+        self.load = FileLoad::default();
+        let mut command = vec![json!("loadfile"), json!(url)];
+        let mut seek_after_load = false;
         if start > 0.0 {
-            let start_arg = format!("{start:.3}");
-            match self.command(vec![
-                json!("loadfile"),
-                json!(url),
+            command.extend([
                 json!("replace"),
                 json!(-1),
-                json!({"start": start_arg}),
-            ]) {
-                Ok(_) => return Ok(()),
-                Err(Error::Exit(_)) => {}
-                Err(error) => return Err(error),
+                json!({ "start": format!("{start:.3}") }),
+            ]);
+        }
+        let response = match self.connected_command(command) {
+            Err(Error::Exit(_)) if start > 0.0 && self.reader.is_some() => {
+                seek_after_load = true;
+                self.connected_command(vec![json!("loadfile"), json!(url)])?
             }
+            result => result?,
+        };
+        let result = self.wait_for_load(response).and_then(|()| {
+            if seek_after_load {
+                self.seek(start)?;
+            }
+            self.connected_command(vec![json!("set_property"), json!("pause"), json!(paused)])?;
+            Ok(())
+        });
+        if result.is_err() {
+            self.shutdown();
         }
-        self.command(vec![json!("loadfile"), json!(url)])
-            .map_err(|error| match error {
-                Error::Exit(message) => Error::Exit(format!("mpv loadfile: {message}")),
-                other => other,
-            })?;
-        if start > 0.0 {
-            self.command(vec![json!("seek"), json!(start), json!("absolute")])?;
-        }
-        Ok(())
+        result
     }
 
     fn pause(&mut self) -> Result<(), Error> {
@@ -293,7 +365,7 @@ impl Audio for Mpv {
     }
 
     fn seek(&mut self, seconds: f64) -> Result<(), Error> {
-        self.command(vec![json!("seek"), json!(seconds), json!("absolute")])
+        self.connected_command(vec![json!("seek"), json!(seconds), json!("absolute")])
             .map(|_| ())
     }
 
@@ -313,6 +385,7 @@ impl Audio for Mpv {
         if self.reader.is_none() {
             return Ok(AudioState {
                 volume: self.volume,
+                idle: true,
                 ..AudioState::default()
             });
         }
@@ -346,6 +419,15 @@ impl Drop for Mpv {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+fn read_message(reader: &mut BufReader<UnixStream>) -> Result<Value, Error> {
+    let mut line = String::new();
+    if reader.read_line(&mut line).map_err(Error::Process)? == 0 {
+        return Err(Error::Exit("mpv closed its IPC socket".to_owned()));
+    }
+    serde_json::from_str(line.trim())
+        .map_err(|error| Error::InvalidResponse(format!("mpv sent invalid JSON: {error}")))
 }
 
 fn number(value: Value) -> Option<f64> {

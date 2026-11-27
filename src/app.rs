@@ -29,6 +29,7 @@ const SPINNER_STEP: Duration = Duration::from_millis(100);
 const SPINNER_FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const STALL_AFTER: Duration = Duration::from_secs(5);
 const BUFFER_RETRY: Duration = Duration::from_secs(4);
+const BUFFER_TOGGLE: u64 = 1;
 const RESUME_GRACE: Duration = Duration::from_secs(6);
 const MAX_PENDING: usize = 32;
 const SEARCH: usize = 1;
@@ -529,6 +530,7 @@ impl App {
             Ok((work, result)) => {
                 self.in_flight = false;
                 self.in_flight_poll = false;
+                self.in_flight_toggle = false;
                 if work.epoch == self.epoch {
                     self.complete(work, result, now);
                 }
@@ -945,9 +947,6 @@ impl App {
         use Request::*;
         let request = work.request;
         let generation = work.generation;
-        if matches!(request, Pause | Resume) {
-            self.in_flight_toggle = false;
-        }
         if (matches!(request, Search(_)) && generation != self.generation)
             || (matches!(request, SearchPlaylist(_)) && generation != self.playlist_generation)
             || matches!(&request, Lyrics(id) if self.playback.track.as_ref().is_none_or(|track| track.like_id() != id))
@@ -990,7 +989,7 @@ impl App {
                     self.session_ready = true;
                     let tracks = self.queue.clone();
                     self.remember_tracks(&tracks);
-                    self.update_playback(state, now);
+                    self.update_playback(*state, now);
                     self.update_rows();
                     self.prefetch_upcoming_covers();
                     self.session_save_at = None;
@@ -1001,7 +1000,7 @@ impl App {
                     });
                 }
             }
-            (State, Ok(Reply::State(state))) => self.update_playback(state, now),
+            (State, Ok(Reply::State(state))) => self.update_playback(*state, now),
             (Search(_), Ok(Reply::Tracks(tracks))) => {
                 self.remember_tracks(&tracks);
                 self.songs = tracks;
@@ -1219,6 +1218,7 @@ impl App {
             }
             (Pause | Resume | Seek(_), Ok(Reply::Ack)) => self.refresh_state(),
             (Play(track), Ok(Reply::Ack)) => {
+                self.cancel_buffering();
                 self.last_played = Some(track);
                 self.set_playlist_source(None);
                 self.refresh_state();
@@ -1742,26 +1742,14 @@ impl App {
 
     fn check_buffering(&mut self, now: Instant) -> bool {
         match self.buffer {
-            BufferState::Idle => {
-                if self.playback.playing
-                    && !self.near_end()
-                    && self.progress.is_some_and(|sample| {
-                        now.saturating_duration_since(sample.at) >= STALL_AFTER
-                    })
-                {
-                    self.pause_for_buffer(now, "Network stall detected: paused for buffering");
-                    true
-                } else {
-                    false
-                }
-            }
+            BufferState::Idle => false,
             BufferState::Paused { retry_at, position } => {
                 if now >= retry_at {
                     self.buffer = BufferState::Probing {
                         deadline: now + RESUME_GRACE,
                         position,
                     };
-                    self.enqueue(Request::Resume, 0);
+                    self.enqueue(Request::Resume, BUFFER_TOGGLE);
                     self.message = Some("Probing network after buffer…".into());
                     true
                 } else {
@@ -1793,15 +1781,17 @@ impl App {
             position: self.playback.position,
         };
         self.progress = None;
-        self.enqueue(Request::Pause, 0);
+        self.enqueue(Request::Pause, BUFFER_TOGGLE);
         self.message = Some(message.into());
     }
 
     fn cancel_buffering(&mut self) {
-        if !matches!(self.buffer, BufferState::Idle) {
-            self.buffer = BufferState::Idle;
-            self.progress = None;
-        }
+        self.buffer = BufferState::Idle;
+        self.progress = None;
+        self.jobs.retain(|job| {
+            job.generation != BUFFER_TOGGLE
+                || !matches!(job.request, Request::Pause | Request::Resume)
+        });
     }
 
     fn near_end(&self) -> bool {
