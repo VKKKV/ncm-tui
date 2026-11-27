@@ -490,6 +490,12 @@ impl App {
             playable: overlay.track.playable,
             liked: self.track_liked_state(&overlay.track),
             source: &overlay.source,
+            quality: self.playback.quality.as_ref().filter(|_| {
+                self.playback
+                    .track
+                    .as_ref()
+                    .is_some_and(|track| track.id == overlay.track.id)
+            }),
             art,
         })
     }

@@ -6,10 +6,10 @@ use std::{
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use ncm_api_rs::{ApiClient, Query, create_client};
+use ncm_api_rs::{ApiClient, NcmError, Query, create_client};
 use serde_json::{Value, json};
 use tokio::{runtime::Runtime, time::timeout};
 
@@ -17,10 +17,58 @@ use super::{
     Backend, Error, PlaybackSnapshot, Reply, Request, json,
     player::{Audio, Mpv},
 };
-use crate::model::{Album, BackendStatus, Playback, Playlist, Track};
+use crate::model::{
+    Album, AudioQuality, BackendStatus, Playback, Playlist, QualityLevel, QualityRequest, Track,
+};
 use crate::session::Session;
 
 const API_TIMEOUT: Duration = Duration::from_secs(20);
+const V1_RETRY_AFTER: Duration = Duration::from_secs(30);
+const QUALITY_LEVELS: [&str; 6] = [
+    "jymaster", "hires", "lossless", "exhigh", "higher", "standard",
+];
+
+#[derive(Debug, Clone)]
+struct StreamInfo {
+    url: String,
+    quality: AudioQuality,
+}
+
+fn parse_stream(body: &Value, request: QualityRequest) -> Option<StreamInfo> {
+    let item = body
+        .get("data")
+        .and_then(Value::as_array)
+        .and_then(|data| data.first())?;
+    let url = item
+        .get("url")
+        .and_then(Value::as_str)
+        .filter(|url| !url.is_empty())?;
+    let bitrate = item.get("br").and_then(Value::as_u64).unwrap_or_default();
+    let level = match item.get("level").and_then(Value::as_str).map(str::trim) {
+        Some(level) if !level.is_empty() && level != "none" => {
+            QualityLevel::Reported(level.to_owned())
+        }
+        _ => match (item.get("type").and_then(Value::as_str), bitrate) {
+            (Some("flac"), _) => QualityLevel::Inferred("lossless"),
+            (Some("mp3" | "aac"), 320_000..) => QualityLevel::Inferred("exhigh"),
+            (Some("mp3" | "aac"), 192_000..) => QualityLevel::Inferred("higher"),
+            (Some("mp3" | "aac"), 128_000..) => QualityLevel::Inferred("standard"),
+            _ => QualityLevel::Unknown,
+        },
+    };
+    Some(StreamInfo {
+        url: url.to_owned(),
+        quality: AudioQuality {
+            request,
+            level,
+            bitrate,
+            size: item.get("size").and_then(Value::as_u64).unwrap_or_default(),
+            trial: item
+                .get("freeTrialInfo")
+                .is_some_and(|value| !value.is_null()),
+        },
+    })
+}
 
 #[derive(Debug, Clone, Copy)]
 enum Catalog {
@@ -52,7 +100,7 @@ trait MusicApi: Send {
     fn playlist_tracks(&mut self, id: &str) -> Result<Value, Error>;
     fn album_tracks(&mut self, id: &str) -> Result<Value, Error>;
     fn lyrics(&mut self, id: &str) -> Result<Value, Error>;
-    fn stream_url(&mut self, id: &str) -> Result<Option<String>, Error>;
+    fn stream_url(&mut self, id: &str, level: &'static str) -> Result<Option<StreamInfo>, Error>;
     fn subscribe_album(&mut self, id: &str) -> Result<(), Error>;
     fn set_liked(&mut self, uid: &str, id: &str, liked: bool) -> Result<(), Error>;
 }
@@ -61,6 +109,7 @@ struct LiveApi {
     runtime: Runtime,
     client: ApiClient,
     cookie: Option<String>,
+    v1_retry_at: Option<Instant>,
 }
 
 impl LiveApi {
@@ -72,6 +121,7 @@ impl LiveApi {
             runtime,
             client,
             cookie,
+            v1_retry_at: None,
         })
     }
 
@@ -136,6 +186,17 @@ impl LiveApi {
                 .map(str::to_owned)
         });
         Ok((code, cookie))
+    }
+    fn legacy_stream(&self, id: &str, level: &str) -> Result<Option<StreamInfo>, Error> {
+        let br = match level {
+            "standard" => 128_000,
+            "higher" => 192_000,
+            "exhigh" => 320_000,
+            _ => 999_000,
+        };
+        let query = Query::new().param("id", id).param("br", &br.to_string());
+        let response = self.call(self.client.song_url(&query))?;
+        Ok(parse_stream(&response.body, QualityRequest::Legacy(br)))
     }
 }
 
@@ -277,17 +338,35 @@ impl MusicApi for LiveApi {
             .map(|response| self.response(response))
     }
 
-    fn stream_url(&mut self, id: &str) -> Result<Option<String>, Error> {
-        let response = self.call(self.client.song_url(&Query::new().param("id", id)))?;
-        Ok(response
-            .body
-            .get("data")
-            .and_then(Value::as_array)
-            .and_then(|data| data.first())
-            .and_then(|item| item.get("url"))
-            .and_then(Value::as_str)
-            .filter(|url| !url.is_empty())
-            .map(str::to_owned))
+    fn stream_url(&mut self, id: &str, level: &'static str) -> Result<Option<StreamInfo>, Error> {
+        if self.v1_retry_at.is_some_and(|retry| Instant::now() < retry) {
+            return self.legacy_stream(id, level);
+        }
+        let query = Query::new().param("id", id).param("level", level);
+        match self
+            .runtime
+            .block_on(async { timeout(API_TIMEOUT, self.client.song_url_v1(&query)).await })
+        {
+            Ok(Ok(response)) => {
+                self.v1_retry_at = None;
+                Ok(parse_stream(&response.body, QualityRequest::V1(level)))
+            }
+            Err(_)
+            | Ok(Err(
+                NcmError::Http(_)
+                | NcmError::Timeout(_)
+                | NcmError::RateLimited(_)
+                | NcmError::Api {
+                    code: 404 | 405 | 500..=599,
+                    ..
+                },
+            )) => {
+                self.v1_retry_at = Some(Instant::now() + V1_RETRY_AFTER);
+                self.legacy_stream(id, level)
+            }
+            Ok(Err(NcmError::AuthRequired(message))) => Err(Error::InvalidResponse(message)),
+            Ok(Err(_)) => self.legacy_stream(id, level),
+        }
     }
 
     fn subscribe_album(&mut self, id: &str) -> Result<(), Error> {
@@ -313,6 +392,7 @@ pub struct NcmApi {
     user_id: Option<String>,
     liked: HashSet<String>,
     liked_loaded: bool,
+    quality: Option<AudioQuality>,
 }
 
 impl NcmApi {
@@ -330,6 +410,7 @@ impl NcmApi {
             user_id: None,
             liked: HashSet::new(),
             liked_loaded: false,
+            quality: None,
         })
     }
 
@@ -350,27 +431,59 @@ impl NcmApi {
         Ok(BackendStatus::Ready)
     }
 
-    fn resolve_stream_url(&mut self, track: &Track) -> Result<String, Error> {
+    fn resolve_stream(&mut self, track: &Track) -> Result<StreamInfo, Error> {
         if !track.playable || track.like_id().is_empty() {
             return Err(Error::InvalidRequest("This track is unavailable".into()));
         }
         let primary = track.like_id();
-        let mut url = self.api.stream_url(primary)?;
-        if url.is_none() && !track.id.is_empty() && primary != track.id {
-            url = self.api.stream_url(&track.id)?;
+        let mut trial = None;
+        let mut last_error = None;
+        for level in QUALITY_LEVELS {
+            let alternate =
+                (!track.id.is_empty() && primary != track.id).then_some(track.id.as_str());
+            for id in std::iter::once(primary).chain(alternate) {
+                match self.api.stream_url(id, level) {
+                    Ok(Some(info)) if !info.quality.trial => return Ok(info),
+                    Ok(Some(info)) => {
+                        trial.get_or_insert(info);
+                    }
+                    Ok(None) => {}
+                    Err(error @ (Error::InvalidRequest(_) | Error::InvalidResponse(_))) => {
+                        last_error = Some(error);
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
         }
-        url.ok_or_else(|| Error::InvalidResponse("No playback URL".into()))
+        if let Some(info) = trial {
+            return Ok(info);
+        }
+        Err(last_error.unwrap_or_else(|| {
+            Error::InvalidResponse("No playback URL for any quality level".into())
+        }))
     }
 
-    fn load_track(&mut self, track: &Track, start: f64, paused: bool) -> Result<(), Error> {
-        let url = self.resolve_stream_url(track)?;
-        self.player.load(&url, start, paused)
+    fn load_track(
+        &mut self,
+        track: &Track,
+        start: f64,
+        paused: bool,
+    ) -> Result<AudioQuality, Error> {
+        let stream = self.resolve_stream(track)?;
+        self.player.load(&stream.url, start, paused)?;
+        Ok(stream.quality)
+    }
+
+    fn set_current(&mut self, current: Option<(usize, AudioQuality)>) {
+        let (index, quality) = current.unzip();
+        self.index = index;
+        self.quality = quality;
     }
 
     fn play_index(&mut self, index: usize) -> Result<(), Error> {
         let track = self.queue[index].clone();
-        self.load_track(&track, 0.0, false)?;
-        self.index = Some(index);
+        let quality = self.load_track(&track, 0.0, false)?;
+        self.set_current(Some((index, quality)));
         Ok(())
     }
 
@@ -382,9 +495,9 @@ impl NcmApi {
         let mut last_error = None;
         for (index, track) in queue.iter().enumerate() {
             match self.load_track(track, 0.0, false) {
-                Ok(()) => {
+                Ok(quality) => {
                     self.queue = queue;
-                    self.index = Some(index);
+                    self.set_current(Some((index, quality)));
                     return Ok(());
                 }
                 Err(error @ (Error::InvalidRequest(_) | Error::InvalidResponse(_))) => {
@@ -401,7 +514,7 @@ impl NcmApi {
         let index = session.index.filter(|&index| index < session.queue.len());
         let current = if let Some(index) = index {
             match self.load_track(&session.queue[index], session.position, true) {
-                Ok(()) => Some(index),
+                Ok(quality) => Some((index, quality)),
                 Err(error) => {
                     if self.index.is_none() {
                         self.queue.clone_from(&session.queue);
@@ -414,7 +527,7 @@ impl NcmApi {
             None
         };
         self.queue.clone_from(&session.queue);
-        self.index = current;
+        self.set_current(current);
         self.state()
     }
 
@@ -452,13 +565,13 @@ impl NcmApi {
         if audio.idle
             && let Some(index) = self.index
         {
-            self.index = None;
+            self.set_current(None);
             if !audio.disconnected {
                 self.advance(index, 1)?;
                 if self.index.is_some() {
                     audio = self.player.state()?;
                     if audio.idle {
-                        self.index = None;
+                        self.set_current(None);
                     }
                 }
             }
@@ -486,6 +599,7 @@ impl NcmApi {
                 volume: audio.volume,
                 queue_index: self.index,
                 queue_len: Some(self.queue.len()),
+                quality: self.quality.clone(),
             },
             queue: self.queue.clone(),
             disconnected: audio.disconnected,
@@ -673,7 +787,7 @@ impl Backend for NcmApi {
                 }
             }
             PlayStandalone(track) => {
-                self.load_track(track, 0.0, false)?;
+                let quality = self.load_track(track, 0.0, false)?;
                 let index = self
                     .queue
                     .iter()
@@ -682,7 +796,7 @@ impl Backend for NcmApi {
                         self.queue.push(track.clone());
                         self.queue.len() - 1
                     });
-                self.index = Some(index);
+                self.set_current(Some((index, quality)));
                 Ok(Reply::Ack)
             }
             AlbumTracks(album) => self.load_album_tracks(album).map(Reply::Tracks),
@@ -698,9 +812,9 @@ impl Backend for NcmApi {
                 if let Some(index) = self.queue.iter().position(|queued| queued.id == track.id) {
                     self.play_index(index)?;
                 } else {
-                    self.load_track(track, 0.0, false)?;
+                    let quality = self.load_track(track, 0.0, false)?;
                     self.queue.push(track.clone());
-                    self.index = Some(self.queue.len() - 1);
+                    self.set_current(Some((self.queue.len() - 1, quality)));
                 }
                 Ok(Reply::Ack)
             }
@@ -718,19 +832,19 @@ impl Backend for NcmApi {
                 if self.index == Some(*index) {
                     let replacement = self.queue.get(index + 1).cloned();
                     let result = if let Some(track) = replacement {
-                        self.load_track(&track, 0.0, false).map(|()| Some(*index))
+                        self.load_track(&track, 0.0, false).map(Some)
                     } else {
                         self.player.stop().map(|()| None)
                     };
                     match result {
-                        Ok(current) => {
+                        Ok(quality) => {
                             self.queue.remove(*index);
-                            self.index = current;
+                            self.set_current(quality.map(|quality| (*index, quality)));
                         }
                         Err(error) => {
                             if self.player.stop().is_ok() {
                                 self.queue.remove(*index);
-                                self.index = None;
+                                self.set_current(None);
                             }
                             return Err(error);
                         }
@@ -809,7 +923,7 @@ impl Backend for NcmApi {
             Clear => {
                 self.player.stop()?;
                 self.queue.clear();
-                self.index = None;
+                self.set_current(None);
                 Ok(Reply::Ack)
             }
             RestoreSession(session) => self

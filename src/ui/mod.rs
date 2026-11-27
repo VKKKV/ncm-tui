@@ -16,7 +16,7 @@ use ratatui_image::picker::Picker;
 
 use crate::cover::Art;
 use crate::keymap::KeymapHelp;
-use crate::model::{BackendStatus, Lyric, Playback};
+use crate::model::{AudioQuality, BackendStatus, Lyric, Playback};
 
 pub struct View<'a> {
     pub tab: usize,
@@ -73,6 +73,7 @@ pub struct TrackOverlay<'a> {
     pub playable: bool,
     pub liked: Option<bool>,
     pub source: &'a str,
+    pub quality: Option<&'a AudioQuality>,
     pub art: Option<&'a Art>,
 }
 

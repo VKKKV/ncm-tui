@@ -41,6 +41,42 @@ fn dim(frame: &mut Frame, area: Rect) {
     }
 }
 
+fn level_name(level: &str) -> &str {
+    match level {
+        "jymaster" => "Master",
+        "hires" => "Hi-Res",
+        "lossless" => "Lossless",
+        "exhigh" => "Ex-High",
+        "higher" => "Higher",
+        "standard" => "Standard",
+        other => other,
+    }
+}
+
+fn quality_text(quality: &crate::model::AudioQuality) -> String {
+    use crate::model::{QualityLevel, QualityRequest};
+
+    let mut text = match &quality.level {
+        QualityLevel::Reported(level) => format!("{} (reported)", clean(level_name(level))),
+        QualityLevel::Inferred(level) => format!("{} (inferred)", level_name(level)),
+        QualityLevel::Unknown => "Unknown".to_owned(),
+    };
+    match quality.request {
+        QualityRequest::V1(level) => text.push_str(&format!(" · v1 req {}", level_name(level))),
+        QualityRequest::Legacy(br) => text.push_str(&format!(" · legacy req {}k", br / 1000)),
+    }
+    if quality.bitrate > 0 {
+        text.push_str(&format!(" · {} kbps", quality.bitrate / 1000));
+    }
+    if quality.size > 0 {
+        text.push_str(&format!(" · {:.1} MB", quality.size as f64 / 1_000_000.0));
+    }
+    if quality.trial {
+        text.push_str(" · trial");
+    }
+    text
+}
+
 pub(super) fn bounds(area: Rect, max_width: u16, max_height: u16) -> Rect {
     let width = max_width.min(area.width.saturating_sub(2));
     let height = max_height.min(area.height.saturating_sub(2));
@@ -138,6 +174,13 @@ pub(super) fn track_info(
                 Span::styled("Playable", TEXT)
             } else {
                 Span::styled("Unavailable", RED)
+            },
+        ]),
+        Line::from(vec![
+            Span::styled("Quality  ", MUTED),
+            match info.quality {
+                Some(quality) => Span::styled(quality_text(quality), TEXT),
+                None => Span::styled("—", MUTED),
             },
         ]),
     ];

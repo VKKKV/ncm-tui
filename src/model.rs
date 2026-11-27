@@ -39,6 +39,28 @@ pub struct Album {
     pub cover: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QualityRequest {
+    V1(&'static str),
+    Legacy(u32),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QualityLevel {
+    Reported(String),
+    Inferred(&'static str),
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioQuality {
+    pub request: QualityRequest,
+    pub level: QualityLevel,
+    pub bitrate: u64,
+    pub size: u64,
+    pub trial: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Playback {
     pub track: Option<Track>,
@@ -48,6 +70,7 @@ pub struct Playback {
     pub volume: u8,
     pub queue_index: Option<usize>,
     pub queue_len: Option<usize>,
+    pub quality: Option<AudioQuality>,
 }
 
 #[derive(Debug, Clone, Default)]
