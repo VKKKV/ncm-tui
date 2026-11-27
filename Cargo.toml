@@ -2,6 +2,12 @@
 name = "ncm-tui"
 version = "0.1.0"
 edition = "2024"
+description = "Terminal client for NetEase Cloud Music"
+license = "GPL-3.0-only"
+repository = "https://git.k174.dev/k/ncm-tui"
+readme = "README.md"
+keywords = ["music", "tui", "netease", "mpv", "terminal"]
+categories = ["command-line-utilities", "multimedia::audio"]
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

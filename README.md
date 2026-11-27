@@ -287,3 +287,7 @@ cargo build --release
 - TUI 和 headless 是独立实例；`ctl` 不接管正在运行的 TUI。
 - 开发与手工验证使用隔离的 `XDG_STATE_HOME`、`XDG_RUNTIME_DIR` 和
   `NCM_TUI_SOCKET`，不写真实用户状态目录。
+
+## 许可证
+
+GPL-3.0-only，完整文本见 [LICENSE](LICENSE)。
