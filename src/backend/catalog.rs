@@ -12,7 +12,7 @@ use ncm_api_rs::{ApiClient, CryptoType, NcmError, Query, RequestOption, create_c
 use serde_json::{Value, json};
 use tokio::{runtime::Runtime, time::timeout};
 
-use super::stream::{StreamInfo, parse_stream};
+use super::stream::{StreamInfo, StreamSource, parse_stream};
 use crate::backend::Error;
 use crate::model::QualityRequest;
 
@@ -36,7 +36,7 @@ impl Catalog {
     }
 }
 
-pub(super) trait MusicApi: Send {
+pub(super) trait MusicApi: Send + StreamSource {
     fn has_cookie(&self) -> bool;
     fn register_anonymous(&mut self) -> Result<(), Error>;
     fn probe(&mut self) -> Result<Option<String>, Error>;
@@ -49,7 +49,6 @@ pub(super) trait MusicApi: Send {
     fn playlist_tracks(&mut self, id: &str) -> Result<Value, Error>;
     fn album_tracks(&mut self, id: &str) -> Result<Value, Error>;
     fn lyrics(&mut self, id: &str) -> Result<Value, Error>;
-    fn stream_url(&mut self, id: &str, level: &'static str) -> Result<Option<StreamInfo>, Error>;
     fn subscribe_album(&mut self, id: &str) -> Result<(), Error>;
     fn set_liked(&mut self, uid: &str, id: &str, liked: bool) -> Result<(), Error>;
 }
@@ -287,6 +286,22 @@ impl MusicApi for LiveApi {
             .map(|response| self.response(response))
     }
 
+    fn subscribe_album(&mut self, id: &str) -> Result<(), Error> {
+        self.call(
+            self.client
+                .album_sub(&Query::new().param("id", id).param("t", "1")),
+        )
+        .map(|_| ())
+    }
+    fn set_liked(&mut self, _uid: &str, id: &str, liked: bool) -> Result<(), Error> {
+        let query = Query::new()
+            .param("id", id)
+            .param("like", if liked { "true" } else { "false" });
+        self.call(self.client.like(&query)).map(|_| ())
+    }
+}
+
+impl StreamSource for LiveApi {
     fn stream_url(&mut self, id: &str, level: &'static str) -> Result<Option<StreamInfo>, Error> {
         if self.v1_retry_at.is_some_and(|retry| Instant::now() < retry) {
             return self.legacy_stream(id, level);
@@ -329,20 +344,6 @@ impl MusicApi for LiveApi {
             Ok(Err(NcmError::AuthRequired(message))) => Err(Error::InvalidResponse(message)),
             Ok(Err(_)) => self.legacy_stream(id, level),
         }
-    }
-
-    fn subscribe_album(&mut self, id: &str) -> Result<(), Error> {
-        self.call(
-            self.client
-                .album_sub(&Query::new().param("id", id).param("t", "1")),
-        )
-        .map(|_| ())
-    }
-    fn set_liked(&mut self, _uid: &str, id: &str, liked: bool) -> Result<(), Error> {
-        let query = Query::new()
-            .param("id", id)
-            .param("like", if liked { "true" } else { "false" });
-        self.call(self.client.like(&query)).map(|_| ())
     }
 }
 

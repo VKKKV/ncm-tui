@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use super::{Error, catalog::MusicApi};
+use super::Error;
 use crate::model::{AudioQuality, QualityLevel, QualityRequest, Track};
 
 #[derive(Debug, Clone)]
@@ -45,10 +45,14 @@ pub(super) fn parse_stream(body: &Value, request: QualityRequest) -> Option<Stre
     })
 }
 
+pub(super) trait StreamSource {
+    fn stream_url(&mut self, id: &str, level: &'static str) -> Result<Option<StreamInfo>, Error>;
+}
+
 pub(super) struct StreamResolver;
 
 impl StreamResolver {
-    pub(super) fn resolve(api: &mut dyn MusicApi, track: &Track) -> Result<StreamInfo, Error> {
+    pub(super) fn resolve(api: &mut dyn StreamSource, track: &Track) -> Result<StreamInfo, Error> {
         if !track.playable || track.like_id().is_empty() {
             return Err(Error::InvalidRequest("This track is unavailable".into()));
         }

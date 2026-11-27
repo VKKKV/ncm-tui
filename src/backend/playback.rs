@@ -1,15 +1,18 @@
 use std::collections::HashSet;
 
-use super::{Error, PlaybackSnapshot, player::Audio, stream::StreamResolver};
-use crate::backend::catalog::MusicApi;
+use super::{
+    Error, PlaybackSnapshot,
+    player::Audio,
+    stream::{StreamResolver, StreamSource},
+};
 use crate::model::{AudioQuality, Playback, Track};
 use crate::session::Session;
 
 pub(super) struct PlaybackSession {
-    pub(super) player: Box<dyn Audio>,
-    pub(super) queue: Vec<Track>,
-    pub(super) index: Option<usize>,
-    pub(super) quality: Option<AudioQuality>,
+    player: Box<dyn Audio>,
+    queue: Vec<Track>,
+    index: Option<usize>,
+    quality: Option<AudioQuality>,
 }
 
 impl PlaybackSession {
@@ -26,9 +29,9 @@ impl PlaybackSession {
         self.index.and_then(|index| self.queue.get(index))
     }
 
-    pub(super) fn load_track(
+    fn load_track(
         &mut self,
-        api: &mut dyn MusicApi,
+        api: &mut dyn StreamSource,
         track: &Track,
         start: f64,
         paused: bool,
@@ -44,7 +47,7 @@ impl PlaybackSession {
         self.quality = quality;
     }
 
-    pub(super) fn play_index(&mut self, api: &mut dyn MusicApi, index: usize) -> Result<(), Error> {
+    fn play_index(&mut self, api: &mut dyn StreamSource, index: usize) -> Result<(), Error> {
         let track = self.queue[index].clone();
         let quality = self.load_track(api, &track, 0.0, false)?;
         self.set_current(Some((index, quality)));
@@ -53,7 +56,7 @@ impl PlaybackSession {
 
     pub(super) fn start_queue(
         &mut self,
-        api: &mut dyn MusicApi,
+        api: &mut dyn StreamSource,
         tracks: Vec<Track>,
     ) -> Result<(), Error> {
         let queue: Vec<_> = tracks
@@ -79,7 +82,7 @@ impl PlaybackSession {
 
     pub(super) fn restore_session(
         &mut self,
-        api: &mut dyn MusicApi,
+        api: &mut dyn StreamSource,
         session: &Session,
         liked: &HashSet<String>,
         liked_loaded: bool,
@@ -105,9 +108,9 @@ impl PlaybackSession {
         self.state(api, liked, liked_loaded)
     }
 
-    pub(super) fn advance(
+    fn advance(
         &mut self,
-        api: &mut dyn MusicApi,
+        api: &mut dyn StreamSource,
         from: usize,
         count: u32,
     ) -> Result<(), Error> {
@@ -131,6 +134,14 @@ impl PlaybackSession {
         failure.map_or(Ok(()), Err)
     }
 
+    pub(super) fn add(&mut self, track: &Track) -> Result<(), Error> {
+        if !track.playable || track.id.is_empty() {
+            return Err(Error::InvalidRequest("This track is unavailable".into()));
+        }
+        self.queue.push(track.clone());
+        Ok(())
+    }
+
     pub(super) fn append_tracks(&mut self, tracks: Vec<Track>) {
         self.queue.extend(
             tracks
@@ -141,7 +152,7 @@ impl PlaybackSession {
 
     pub(super) fn state(
         &mut self,
-        api: &mut dyn MusicApi,
+        api: &mut dyn StreamSource,
         liked: &HashSet<String>,
         liked_loaded: bool,
     ) -> Result<PlaybackSnapshot, Error> {
@@ -186,7 +197,7 @@ impl PlaybackSession {
         })
     }
 
-    pub(super) fn play(&mut self, api: &mut dyn MusicApi, track: &Track) -> Result<(), Error> {
+    pub(super) fn play(&mut self, api: &mut dyn StreamSource, track: &Track) -> Result<(), Error> {
         if !track.playable || track.id.is_empty() {
             return Err(Error::InvalidRequest("This track is unavailable".into()));
         }
@@ -202,7 +213,7 @@ impl PlaybackSession {
 
     pub(super) fn play_standalone(
         &mut self,
-        api: &mut dyn MusicApi,
+        api: &mut dyn StreamSource,
         track: &Track,
     ) -> Result<(), Error> {
         let quality = self.load_track(api, track, 0.0, false)?;
@@ -218,7 +229,7 @@ impl PlaybackSession {
         Ok(())
     }
 
-    pub(super) fn remove(&mut self, api: &mut dyn MusicApi, index: usize) -> Result<(), Error> {
+    pub(super) fn remove(&mut self, api: &mut dyn StreamSource, index: usize) -> Result<(), Error> {
         if index >= self.queue.len() {
             return Err(Error::InvalidRequest("Queue index is out of range".into()));
         }
@@ -283,14 +294,14 @@ impl PlaybackSession {
         Ok(())
     }
 
-    pub(super) fn next(&mut self, api: &mut dyn MusicApi, count: u32) -> Result<(), Error> {
+    pub(super) fn next(&mut self, api: &mut dyn StreamSource, count: u32) -> Result<(), Error> {
         if let Some(index) = self.index {
             self.advance(api, index, count)?;
         }
         Ok(())
     }
 
-    pub(super) fn previous(&mut self, api: &mut dyn MusicApi, count: u32) -> Result<(), Error> {
+    pub(super) fn previous(&mut self, api: &mut dyn StreamSource, count: u32) -> Result<(), Error> {
         for _ in 0..count.max(1) {
             let Some(index) = self.index.and_then(|index| index.checked_sub(1)) else {
                 break;

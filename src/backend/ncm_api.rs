@@ -250,13 +250,7 @@ impl Backend for NcmApi {
                 self.playback.play(&mut *self.api, track)?;
                 Ok(Reply::Ack)
             }
-            Add(track) => {
-                if !track.playable || track.id.is_empty() {
-                    return Err(Error::InvalidRequest("This track is unavailable".into()));
-                }
-                self.playback.queue.push(track.clone());
-                Ok(Reply::Ack)
-            }
+            Add(track) => self.playback.add(track).map(|()| Reply::Ack),
             Remove(index) => self
                 .playback
                 .remove(&mut *self.api, *index)
