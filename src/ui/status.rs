@@ -10,8 +10,8 @@ use crate::model::BackendStatus;
 fn mode_style(mode: &str) -> Style {
     match mode {
         "ZEN" => Style::new()
-            .fg(Color::Rgb(6, 6, 6))
-            .bg(Color::Rgb(210, 210, 210))
+            .fg(Color::Rgb(230, 230, 230))
+            .bg(Color::Rgb(60, 60, 60))
             .add_modifier(Modifier::BOLD),
         "NORMAL" => Style::new()
             .fg(Color::Rgb(237, 237, 237))
