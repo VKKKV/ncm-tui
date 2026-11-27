@@ -460,7 +460,10 @@ fn user_id(body: &Value) -> Option<&Value> {
 }
 
 pub(super) fn cookie_path() -> PathBuf {
-    state_dir().join("cookie")
+    env::var_os("NCM_COOKIE_FILE")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| state_dir().join("cookie"))
 }
 
 fn state_dir() -> PathBuf {
@@ -477,8 +480,12 @@ fn state_dir() -> PathBuf {
 }
 
 fn write_cookie(cookie: &str) -> io::Result<()> {
-    let dir = state_dir();
-    fs::create_dir_all(&dir)?;
+    let path = cookie_path();
+    let dir = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dir)?;
     let temporary = dir.join(format!(".cookie.{}.tmp", std::process::id()));
     let mut file = fs::OpenOptions::new()
         .write(true)
@@ -489,5 +496,5 @@ fn write_cookie(cookie: &str) -> io::Result<()> {
     file.write_all(cookie.as_bytes())?;
     file.write_all(b"\n")?;
     file.sync_all()?;
-    fs::rename(temporary, dir.join("cookie"))
+    fs::rename(temporary, path)
 }
