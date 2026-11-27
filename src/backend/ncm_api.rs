@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ncm_api_rs::{ApiClient, NcmError, Query, create_client};
+use ncm_api_rs::{ApiClient, CryptoType, NcmError, Query, RequestOption, create_client};
 use serde_json::{Value, json};
 use tokio::{runtime::Runtime, time::timeout};
 
@@ -342,11 +342,24 @@ impl MusicApi for LiveApi {
         if self.v1_retry_at.is_some_and(|retry| Instant::now() < retry) {
             return self.legacy_stream(id, level);
         }
-        let query = Query::new().param("id", id).param("level", level);
-        match self
-            .runtime
-            .block_on(async { timeout(API_TIMEOUT, self.client.song_url_v1(&query)).await })
-        {
+        let data = json!({
+            "ids": format!("[{}]", id),
+            "level": level,
+            "encodeType": "flac",
+        });
+        let option = RequestOption {
+            crypto: CryptoType::Weapi,
+            cookie: self.cookie.clone(),
+            ..RequestOption::default()
+        };
+        match self.runtime.block_on(async {
+            timeout(
+                API_TIMEOUT,
+                self.client
+                    .request("/api/song/enhance/player/url/v1", data, option),
+            )
+            .await
+        }) {
             Ok(Ok(response)) => {
                 self.v1_retry_at = None;
                 Ok(parse_stream(&response.body, QualityRequest::V1(level)))
