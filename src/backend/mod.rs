@@ -1,6 +1,9 @@
+mod catalog;
 mod json;
 pub mod ncm_api;
+mod playback;
 pub(crate) mod player;
+mod stream;
 
 use crate::model::{Album, BackendStatus, Lyric, Playback, Playlist, Track};
 use crate::session::Session;
