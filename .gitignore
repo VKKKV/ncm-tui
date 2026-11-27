@@ -1,4 +1,6 @@
 /target
+/result
+/result-*
 **/*.rs.bk
 .DS_Store
 *.log

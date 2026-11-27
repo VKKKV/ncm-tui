@@ -25,6 +25,47 @@ cargo build --release
 ./target/release/ncm-tui
 ```
 
+### Nix / NixOS
+
+仓库自带 `flake.nix`，提供包、开发环境和 NixOS 模块：
+
+```sh
+nix run .#              # 直接运行
+nix build .#            # 生成 result/bin/ncm-tui
+nix develop             # Rust + cargo + mpv 开发环境
+```
+
+在 NixOS 中作为 headless daemon 运行：
+
+```nix
+{
+  inputs.ncm-tui.url = "git+https://git.k174.dev/k/ncm-tui";
+
+  outputs = { self, nixpkgs, ncm-tui }: {
+    nixosConfigurations.host = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        ncm-tui.nixosModules.default
+        {
+          services.ncm-tui = {
+            enable = true;
+            # cookieFile = config.sops.secrets.ncm-tui.path;
+            # extraArgs = [ "--no-resume" ];
+          };
+        }
+      ];
+    };
+  };
+}
+```
+
+默认创建 `ncm-tui` 系统用户，状态在 `/var/lib/ncm-tui`，socket 在
+`/run/ncm-tui/ncm-tui.sock`。`cookieFile` 会通过 systemd credential 传入
+`NCM_COOKIE_FILE`，不会复制到 Nix store；没有设置时，先以服务用户执行
+`ncm-tui --login`，或通过 `environment` 之外的安全方式提供 cookie。headless
+进程默认使用 `mpv` 的音频输出；没有音频设备时可设置 `NCM_TUI_MPV_AO=null`。
+`ctl` 需要访问 0600 的 socket，可用 `sudo -u ncm-tui ncm-tui ctl status`。
+
 `--login` 输出二维码。扫码成功后，会话 cookie 写入
 `$XDG_STATE_HOME/ncm-tui/cookie`（默认 `~/.local/state/ncm-tui/cookie`），权限为
 `0600`。TUI 不索取 API key，也不运行交互式凭据向导。
@@ -174,6 +215,7 @@ Master 当成实际返回的音质。
 
 ```text
 NCM_COOKIE                    直接提供 cookie，不写状态文件
+NCM_COOKIE_FILE               从指定文件读取 cookie（适合 systemd credentials）
 NCM_TUI_SOCKET                headless socket 路径
 NCM_TUI_IMAGE_PROTOCOL        强制 halfblocks 等图像协议
 NCM_TUI_MPV_AO                设为 null 时禁用声音输出
