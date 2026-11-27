@@ -195,7 +195,57 @@ impl PlaybackState {
     }
 }
 
+struct LibraryState {
+    daily: Vec<Track>,
+    favorites: Vec<Playlist>,
+    saved_playlists: Vec<Playlist>,
+    saved_albums: Vec<Album>,
+    album_view: Option<AlbumView>,
+    playlists: Vec<Playlist>,
+    lists_opened: bool,
+    playlist_query: String,
+    playlist_generation: u64,
+    album_generation: u64,
+    list_errors: [Option<String>; 5],
+}
+
+impl LibraryState {
+    fn playlist_len(&self) -> usize {
+        self.daily.len() + self.favorites.len() + self.saved_playlists.len() + self.playlists.len()
+    }
+}
+
+impl LibraryState {
+    fn playlist_entry(&self, index: usize) -> Option<ListEntry> {
+        type Entry = (usize, fn(usize) -> ListEntry);
+        let order: [Entry; 4] = if self.playlist_query.is_empty() {
+            [
+                (self.daily.len(), ListEntry::Daily),
+                (self.favorites.len(), ListEntry::Favorite),
+                (self.saved_playlists.len(), ListEntry::SavedPlaylist),
+                (self.playlists.len(), ListEntry::SearchPlaylist),
+            ]
+        } else {
+            [
+                (self.playlists.len(), ListEntry::SearchPlaylist),
+                (self.daily.len(), ListEntry::Daily),
+                (self.favorites.len(), ListEntry::Favorite),
+                (self.saved_playlists.len(), ListEntry::SavedPlaylist),
+            ]
+        };
+        let mut start = 0;
+        for (len, entry) in order {
+            if index < start + len {
+                return Some(entry(index - start));
+            }
+            start += len;
+        }
+        None
+    }
+}
+
 pub struct App {
+    library: LibraryState,
     playing: PlaybackState,
     tab: usize,
     zen: bool,
@@ -213,13 +263,6 @@ pub struct App {
     setup: bool,
     lyrics: Vec<Lyric>,
     songs: Vec<Track>,
-    daily: Vec<Track>,
-    favorites: Vec<Playlist>,
-    saved_playlists: Vec<Playlist>,
-    saved_albums: Vec<Album>,
-    album_view: Option<AlbumView>,
-    playlists: Vec<Playlist>,
-    lists_opened: bool,
     daily_gate: DailyGate,
     daily_autoplay: bool,
     daily_autoplay_done: bool,
@@ -237,14 +280,10 @@ pub struct App {
     progress: Option<ProgressSample>,
     rows: [Vec<Row>; TAB_COUNT],
     query: String,
-    playlist_query: String,
     last_jump: Option<String>,
     generation: u64,
     epoch: u64,
-    playlist_generation: u64,
-    album_generation: u64,
     notices: [Option<String>; TAB_COUNT],
-    list_errors: [Option<String>; 5],
     message: Option<String>,
     last_error: Option<String>,
     known_songs: HashMap<String, Track>,
@@ -312,6 +351,19 @@ impl App {
                 Err(error) => (None, Some(error), None),
             };
         let mut app = Self {
+            library: LibraryState {
+                daily: Vec::new(),
+                favorites: Vec::new(),
+                saved_playlists: Vec::new(),
+                saved_albums: Vec::new(),
+                album_view: None,
+                playlists: Vec::new(),
+                lists_opened: false,
+                playlist_query: String::new(),
+                playlist_generation: 0,
+                album_generation: 0,
+                list_errors: Default::default(),
+            },
             playing: PlaybackState {
                 snapshot: Playback::default(),
                 sampled: now,
@@ -334,13 +386,6 @@ impl App {
             setup: false,
             lyrics: Vec::new(),
             songs: Vec::new(),
-            daily: Vec::new(),
-            favorites: Vec::new(),
-            saved_playlists: Vec::new(),
-            saved_albums: Vec::new(),
-            album_view: None,
-            playlists: Vec::new(),
-            lists_opened: false,
             daily_gate: DailyGate::from_env(),
             daily_autoplay: true,
             daily_autoplay_done: false,
@@ -358,14 +403,10 @@ impl App {
             progress: None,
             rows: Default::default(),
             query: String::new(),
-            playlist_query: String::new(),
             last_jump: None,
             generation: 0,
             epoch: 0,
-            playlist_generation: 0,
-            album_generation: 0,
             notices: Default::default(),
-            list_errors: Default::default(),
             message: None,
             last_error: None,
             known_songs: HashMap::new(),
@@ -428,7 +469,7 @@ impl App {
             rows,
             selected: self.selected[self.tab],
             query: if self.tab == PLAYLISTS {
-                &self.playlist_query
+                &self.library.playlist_query
             } else if self.tab == SEARCH {
                 &self.query
             } else {
@@ -448,14 +489,14 @@ impl App {
             playlist_title: self.playlist_context().map(|list| list.title.as_str()),
             playlist_label: "PLAYLIST",
             album_title: self.album_title(),
-            lists_title: self.album_view.as_ref().map(|view| {
+            lists_title: self.library.album_view.as_ref().map(|view| {
                 if view.album.title.is_empty() {
                     "Album"
                 } else {
                     view.album.title.as_str()
                 }
             }),
-            lists_hint: self.album_view.as_ref().map(|view| {
+            lists_hint: self.library.album_view.as_ref().map(|view| {
                 if view.loading {
                     "loading… · F favorite · Esc back"
                 } else if view.error.is_some() {
@@ -772,17 +813,17 @@ impl App {
         self.activity_since = None;
         self.spinner_frame = None;
         self.jobs.clear();
-        self.lists_opened = false;
+        self.library.lists_opened = false;
         self.playing.snapshot = Playback::default();
         self.lyrics.clear();
         self.songs.clear();
         self.playing.queue.clear();
-        self.daily.clear();
-        self.favorites.clear();
-        self.saved_playlists.clear();
-        self.saved_albums.clear();
-        self.album_view = None;
-        self.playlists.clear();
+        self.library.daily.clear();
+        self.library.favorites.clear();
+        self.library.saved_playlists.clear();
+        self.library.saved_albums.clear();
+        self.library.album_view = None;
+        self.library.playlists.clear();
         self.known_songs.clear();
         self.liked_ids.clear();
         self.liked_loaded = false;
@@ -969,7 +1010,8 @@ impl App {
         let request = work.request;
         let generation = work.generation;
         if (matches!(request, Search(_)) && generation != self.generation)
-            || (matches!(request, SearchPlaylist(_)) && generation != self.playlist_generation)
+            || (matches!(request, SearchPlaylist(_))
+                && generation != self.library.playlist_generation)
             || matches!(&request, Lyrics(id) if self.playing.snapshot.track.as_ref().is_none_or(|track| track.like_id() != id))
         {
             return;
@@ -1038,6 +1080,7 @@ impl App {
                     .find(|track| !track.album_id.is_empty())
                     .map(|track| track.album_id.clone());
                 let (album_id, resolved_cover) = if let Some(view) = self
+                    .library
                     .album_view
                     .as_ref()
                     .filter(|view| view.generation == generation)
@@ -1054,6 +1097,7 @@ impl App {
                     (String::new(), None)
                 };
                 if let Some(view) = self
+                    .library
                     .album_view
                     .as_mut()
                     .filter(|view| view.generation == generation)
@@ -1080,7 +1124,7 @@ impl App {
                     view.loading = false;
                     view.error = None;
                     if !album_id.is_empty() && resolved_cover.is_some() {
-                        for saved in &mut self.saved_albums {
+                        for saved in &mut self.library.saved_albums {
                             if saved.id == album_id
                                 && non_empty_cover(saved.cover.as_deref()).is_none()
                             {
@@ -1094,6 +1138,7 @@ impl App {
             }
             (FavoriteAlbum(mut album), Ok(Reply::Ack)) => {
                 if let Some(view) = self
+                    .library
                     .album_view
                     .as_ref()
                     .filter(|view| view.generation == generation)
@@ -1115,8 +1160,13 @@ impl App {
                     self.message = Some("Album saved; refreshing saved albums".into());
                     self.enqueue(Request::SavedAlbums, 0);
                 } else {
-                    if !self.saved_albums.iter().any(|saved| saved.id == album.id) {
-                        self.saved_albums.push(album);
+                    if !self
+                        .library
+                        .saved_albums
+                        .iter()
+                        .any(|saved| saved.id == album.id)
+                    {
+                        self.library.saved_albums.push(album);
                     }
                     self.message = Some("Album added to saved albums".into());
                     self.update_rows();
@@ -1124,18 +1174,19 @@ impl App {
             }
             (Daily, Ok(Reply::Tracks(tracks))) => {
                 self.remember_tracks(&tracks);
-                self.daily = tracks;
+                self.library.daily = tracks;
                 self.list_notice(
                     0,
-                    self.daily
+                    self.library
+                        .daily
                         .is_empty()
                         .then_some("No daily recommendations".into()),
                 );
                 if let PlaybackFlow::LoadingDaily { auto, ticket } = self.flow
                     && generation == ticket
                 {
-                    if !self.daily.is_empty() {
-                        let started = self.daily.clone();
+                    if !self.library.daily.is_empty() {
+                        let started = self.library.daily.clone();
                         self.flow = PlaybackFlow::StartingDaily {
                             auto,
                             tracks: started.clone(),
@@ -1152,17 +1203,18 @@ impl App {
                 self.update_rows();
             }
             (Favorites, Ok(Reply::Playlists(lists))) => {
-                self.favorites = lists;
+                self.library.favorites = lists;
                 self.list_notice(
                     1,
-                    self.favorites
+                    self.library
+                        .favorites
                         .is_empty()
                         .then_some("No favorite playlist".into()),
                 );
                 if let PlaybackFlow::LoadingLikedList { ticket } = self.flow
                     && generation == ticket
                 {
-                    if let Some(list) = self.favorites.first().cloned() {
+                    if let Some(list) = self.library.favorites.first().cloned() {
                         self.flow = PlaybackFlow::LoadingLikedTracks {
                             playlist: list.clone(),
                             ticket,
@@ -1176,10 +1228,11 @@ impl App {
                 self.update_rows();
             }
             (SavedPlaylists, Ok(Reply::Playlists(lists))) => {
-                self.saved_playlists = lists;
+                self.library.saved_playlists = lists;
                 self.list_notice(
                     2,
-                    self.saved_playlists
+                    self.library
+                        .saved_playlists
                         .is_empty()
                         .then_some("No saved playlists".into()),
                 );
@@ -1191,20 +1244,22 @@ impl App {
                         album.cover = self.resolve_album_cover(album, None);
                     }
                 }
-                self.saved_albums = albums;
+                self.library.saved_albums = albums;
                 self.list_notice(
                     3,
-                    self.saved_albums
+                    self.library
+                        .saved_albums
                         .is_empty()
                         .then_some("No saved albums".into()),
                 );
                 self.update_rows();
             }
             (SearchPlaylist(_), Ok(Reply::Playlists(lists))) => {
-                self.playlists = lists;
+                self.library.playlists = lists;
                 self.list_notice(
                     4,
-                    self.playlists
+                    self.library
+                        .playlists
                         .is_empty()
                         .then_some("No matching playlists".into()),
                 );
@@ -1237,7 +1292,7 @@ impl App {
                         } else if !tracks.is_empty() {
                             tracks
                         } else {
-                            &self.daily
+                            &self.library.daily
                         };
                         let last = source
                             .iter()
@@ -1501,6 +1556,7 @@ impl App {
             }
             Request::AlbumTracks(_) => {
                 if let Some(view) = self
+                    .library
                     .album_view
                     .as_mut()
                     .filter(|view| view.generation == generation)
@@ -1557,12 +1613,12 @@ impl App {
     }
 
     fn list_notice(&mut self, index: usize, notice: Option<String>) {
-        self.list_errors[index] = notice;
+        self.library.list_errors[index] = notice;
         let tab = if index == 3 { ALBUMS } else { PLAYLISTS };
         let slots: &[usize] = if tab == ALBUMS { &[3] } else { &[0, 1, 2, 4] };
         let line = slots
             .iter()
-            .filter_map(|slot| self.list_errors[*slot].as_deref())
+            .filter_map(|slot| self.library.list_errors[*slot].as_deref())
             .collect::<Vec<_>>()
             .join(" · ");
         self.notices[tab] = (!line.is_empty()).then_some(line);
@@ -1716,7 +1772,11 @@ impl App {
             }
             return;
         };
-        let is_daily = self.daily.iter().any(|daily| same_track(daily, track));
+        let is_daily = self
+            .library
+            .daily
+            .iter()
+            .any(|daily| same_track(daily, track));
         if is_daily {
             *seen = true;
             *grace = None;
@@ -1829,37 +1889,6 @@ impl App {
         self.play_liked();
     }
 
-    fn playlist_len(&self) -> usize {
-        self.daily.len() + self.favorites.len() + self.saved_playlists.len() + self.playlists.len()
-    }
-
-    fn playlist_entry(&self, index: usize) -> Option<ListEntry> {
-        type Entry = (usize, fn(usize) -> ListEntry);
-        let order: [Entry; 4] = if self.playlist_query.is_empty() {
-            [
-                (self.daily.len(), ListEntry::Daily),
-                (self.favorites.len(), ListEntry::Favorite),
-                (self.saved_playlists.len(), ListEntry::SavedPlaylist),
-                (self.playlists.len(), ListEntry::SearchPlaylist),
-            ]
-        } else {
-            [
-                (self.playlists.len(), ListEntry::SearchPlaylist),
-                (self.daily.len(), ListEntry::Daily),
-                (self.favorites.len(), ListEntry::Favorite),
-                (self.saved_playlists.len(), ListEntry::SavedPlaylist),
-            ]
-        };
-        let mut start = 0;
-        for (len, entry) in order {
-            if index < start + len {
-                return Some(entry(index - start));
-            }
-            start += len;
-        }
-        None
-    }
-
     fn set_playlist_source(&mut self, playlist: Option<Playlist>) {
         if self.playing.playlist_source != playlist {
             self.playing.playlist_source = playlist;
@@ -1882,11 +1911,12 @@ impl App {
     fn playlist_context(&self) -> Option<&Playlist> {
         if self.tab == PLAYLISTS {
             return self
+                .library
                 .playlist_entry(self.selected[PLAYLISTS])
                 .and_then(|entry| match entry {
-                    ListEntry::Favorite(index) => self.favorites.get(index),
-                    ListEntry::SavedPlaylist(index) => self.saved_playlists.get(index),
-                    ListEntry::SearchPlaylist(index) => self.playlists.get(index),
+                    ListEntry::Favorite(index) => self.library.favorites.get(index),
+                    ListEntry::SavedPlaylist(index) => self.library.saved_playlists.get(index),
+                    ListEntry::SearchPlaylist(index) => self.library.playlists.get(index),
                     ListEntry::Daily(_) => self.active_playing_playlist(),
                 })
                 .or_else(|| self.active_playing_playlist());
@@ -1910,12 +1940,14 @@ impl App {
                 if track.album_id.is_empty() {
                     return None;
                 }
-                self.album_view
+                self.library
+                    .album_view
                     .as_ref()
                     .filter(|view| view.album.id == track.album_id)
                     .and_then(|view| non_empty_cover(view.album.cover.as_deref()))
                     .or_else(|| {
-                        self.saved_albums
+                        self.library
+                            .saved_albums
                             .iter()
                             .find(|album| album.id == track.album_id)
                             .and_then(|album| non_empty_cover(album.cover.as_deref()))
@@ -1947,6 +1979,7 @@ impl App {
         }
         if !album.id.is_empty() {
             return self
+                .library
                 .saved_albums
                 .iter()
                 .find(|saved| saved.id == album.id)
@@ -1961,6 +1994,7 @@ impl App {
         }
         if !album.title.is_empty() {
             return self
+                .library
                 .saved_albums
                 .iter()
                 .find(|saved| {
@@ -1976,11 +2010,13 @@ impl App {
 
     fn album_title(&self) -> Option<&str> {
         if self.tab == ALBUMS && !self.zen {
-            self.album_view
+            self.library
+                .album_view
                 .as_ref()
                 .map(|view| view.album.title.as_str())
                 .or_else(|| {
-                    self.saved_albums
+                    self.library
+                        .saved_albums
                         .get(self.selected[ALBUMS])
                         .map(|album| album.title.as_str())
                 })
@@ -1995,10 +2031,11 @@ impl App {
 
     fn album_cover(&self) -> Option<String> {
         if self.tab == ALBUMS && !self.zen {
-            if let Some(view) = self.album_view.as_ref() {
+            if let Some(view) = self.library.album_view.as_ref() {
                 return self.resolve_album_cover(&view.album, Some(&view.tracks));
             }
             return self
+                .library
                 .saved_albums
                 .get(self.selected[ALBUMS])
                 .and_then(|album| self.resolve_album_cover(album, None));
@@ -2095,10 +2132,10 @@ impl App {
                 !list.id.is_empty() && active_playlist.as_deref() == Some(list.id.as_str());
             row
         };
-        let mut playlist_rows = Vec::with_capacity(self.playlist_len());
-        for index in 0..self.playlist_len() {
-            let row = match self.playlist_entry(index) {
-                Some(ListEntry::Daily(index)) => self.daily.get(index).map(|track| {
+        let mut playlist_rows = Vec::with_capacity(self.library.playlist_len());
+        for index in 0..self.library.playlist_len() {
+            let row = match self.library.playlist_entry(index) {
+                Some(ListEntry::Daily(index)) => self.library.daily.get(index).map(|track| {
                     let mut row = song_row(track, self.is_liked(track));
                     row.current = self
                         .playing
@@ -2109,14 +2146,17 @@ impl App {
                     row
                 }),
                 Some(ListEntry::Favorite(index)) => self
+                    .library
                     .favorites
                     .get(index)
                     .map(|list| mark_playlist(list, "Liked playlist · random")),
                 Some(ListEntry::SavedPlaylist(index)) => self
+                    .library
                     .saved_playlists
                     .get(index)
                     .map(|list| mark_playlist(list, "Saved playlist · sequential")),
                 Some(ListEntry::SearchPlaylist(index)) => self
+                    .library
                     .playlists
                     .get(index)
                     .map(|list| mark_playlist(list, "Playlist · sequential")),
@@ -2127,7 +2167,7 @@ impl App {
             }
         }
         self.rows[PLAYLISTS] = playlist_rows;
-        self.rows[ALBUMS] = if let Some(view) = self.album_view.as_ref() {
+        self.rows[ALBUMS] = if let Some(view) = self.library.album_view.as_ref() {
             view.tracks
                 .iter()
                 .map(|track| {
@@ -2139,7 +2179,7 @@ impl App {
                 })
                 .collect()
         } else {
-            self.saved_albums.iter().map(album_row).collect()
+            self.library.saved_albums.iter().map(album_row).collect()
         };
         self.selected[0] = self.selected[0].min(self.rows[QUEUE].len().saturating_sub(1));
         for index in [SEARCH, QUEUE, PLAYLISTS, ALBUMS] {
@@ -2170,14 +2210,14 @@ impl App {
         self.progress = None;
         self.flow_ticket = self.flow_ticket.wrapping_add(1);
         let ticket = self.flow_ticket;
-        if self.daily.is_empty() {
+        if self.library.daily.is_empty() {
             self.flow = PlaybackFlow::LoadingDaily {
                 auto: false,
                 ticket,
             };
             self.enqueue(Request::Daily, ticket);
         } else {
-            let tracks = self.daily.clone();
+            let tracks = self.library.daily.clone();
             self.flow = PlaybackFlow::StartingDaily {
                 auto: false,
                 tracks: tracks.clone(),
@@ -2188,7 +2228,7 @@ impl App {
     }
 
     fn play_liked(&mut self) {
-        if let Some(list) = self.favorites.first().cloned() {
+        if let Some(list) = self.library.favorites.first().cloned() {
             self.start_liked_playlist(list);
         } else {
             self.cancel_buffering();
@@ -2255,9 +2295,9 @@ impl App {
         if non_empty_cover(album.cover.as_deref()).is_none() {
             album.cover = self.resolve_album_cover(&album, None);
         }
-        self.album_generation = self.album_generation.wrapping_add(1);
-        let generation = self.album_generation;
-        self.album_view = Some(AlbumView {
+        self.library.album_generation = self.library.album_generation.wrapping_add(1);
+        let generation = self.library.album_generation;
+        self.library.album_view = Some(AlbumView {
             album: album.clone(),
             tracks: Vec::new(),
             loading: true,
@@ -2277,9 +2317,9 @@ impl App {
     }
 
     fn close_album_view(&mut self) {
-        if self.album_view.take().is_some() {
+        if self.library.album_view.take().is_some() {
             self.selected[ALBUMS] = 0;
-            if !self.lists_opened {
+            if !self.library.lists_opened {
                 self.load_lists();
             } else {
                 self.update_rows();
@@ -2442,7 +2482,7 @@ impl App {
     }
 
     fn load_lists(&mut self) {
-        self.lists_opened = true;
+        self.library.lists_opened = true;
         self.enqueue(Request::Daily, self.flow_ticket);
         self.enqueue(Request::Favorites, self.flow_ticket);
         self.enqueue(Request::SavedPlaylists, 0);
@@ -2464,7 +2504,7 @@ impl App {
         if tab == HELP && self.help_offset != 0 {
             self.help_offset = self.help_offset.min(self.help_max_offset());
         }
-        if matches!(tab, PLAYLISTS | ALBUMS) && !self.lists_opened {
+        if matches!(tab, PLAYLISTS | ALBUMS) && !self.library.lists_opened {
             self.load_lists();
         }
         self.update_rows();
@@ -2653,8 +2693,13 @@ impl App {
                 self.enqueue(Request::Daily, self.flow_ticket);
             }
             Action::Favorites | Action::Daily => {}
-            Action::Album if self.tab == ALBUMS && self.album_view.is_none() => {
-                if let Some(album) = self.saved_albums.get(self.selected[ALBUMS]).cloned() {
+            Action::Album if self.tab == ALBUMS && self.library.album_view.is_none() => {
+                if let Some(album) = self
+                    .library
+                    .saved_albums
+                    .get(self.selected[ALBUMS])
+                    .cloned()
+                {
                     self.open_album(album);
                 } else {
                     self.open_current_album();
@@ -2709,7 +2754,7 @@ impl App {
     fn play_selection(&mut self, append: bool) {
         let index = self.selected[self.tab];
         if self.tab == ALBUMS
-            && let Some(view) = self.album_view.as_ref()
+            && let Some(view) = self.library.album_view.as_ref()
         {
             if let Some(track) = view.tracks.get(index).cloned() {
                 self.start_track(track, append);
@@ -2719,7 +2764,7 @@ impl App {
             return;
         }
         if self.tab == ALBUMS
-            && let Some(album) = self.saved_albums.get(index).cloned()
+            && let Some(album) = self.library.saved_albums.get(index).cloned()
         {
             if append {
                 self.message = Some(format!("Appending album: {}", album.title));
@@ -2733,26 +2778,26 @@ impl App {
             return;
         }
         if self.tab == PLAYLISTS
-            && let Some(entry) = self.playlist_entry(index)
+            && let Some(entry) = self.library.playlist_entry(index)
         {
             match entry {
                 ListEntry::Daily(index) => {
-                    if let Some(track) = self.daily.get(index).cloned() {
+                    if let Some(track) = self.library.daily.get(index).cloned() {
                         self.start_track(track, append);
                     }
                 }
                 ListEntry::Favorite(index) => {
-                    if let Some(list) = self.favorites.get(index).cloned() {
+                    if let Some(list) = self.library.favorites.get(index).cloned() {
                         self.append_or_start_playlist(list, append);
                     }
                 }
                 ListEntry::SavedPlaylist(index) => {
-                    if let Some(list) = self.saved_playlists.get(index).cloned() {
+                    if let Some(list) = self.library.saved_playlists.get(index).cloned() {
                         self.append_or_start_playlist(list, append);
                     }
                 }
                 ListEntry::SearchPlaylist(index) => {
-                    if let Some(list) = self.playlists.get(index).cloned() {
+                    if let Some(list) = self.library.playlists.get(index).cloned() {
                         self.append_or_start_playlist(list, append);
                     }
                 }
@@ -3038,11 +3083,12 @@ impl App {
             SEARCH => self.songs.get(index),
             QUEUE => self.playing.queue.get(index),
             ALBUMS => self
+                .library
                 .album_view
                 .as_ref()
                 .and_then(|view| view.tracks.get(index)),
-            PLAYLISTS => match self.playlist_entry(index) {
-                Some(ListEntry::Daily(index)) => self.daily.get(index),
+            PLAYLISTS => match self.library.playlist_entry(index) {
+                Some(ListEntry::Daily(index)) => self.library.daily.get(index),
                 _ => None,
             },
             _ => None,
@@ -3051,8 +3097,12 @@ impl App {
 
     fn open_selected_album(&mut self) {
         if self.tab == ALBUMS
-            && self.album_view.is_none()
-            && let Some(album) = self.saved_albums.get(self.selected[ALBUMS]).cloned()
+            && self.library.album_view.is_none()
+            && let Some(album) = self
+                .library
+                .saved_albums
+                .get(self.selected[ALBUMS])
+                .cloned()
         {
             self.open_album(album);
             return;
@@ -3079,7 +3129,7 @@ impl App {
             SEARCH => format!("Search: {}", self.query),
             QUEUE => "Queue".into(),
             PLAYLISTS => "Daily Recommendations".into(),
-            ALBUMS => self.album_view.as_ref().map_or_else(
+            ALBUMS => self.library.album_view.as_ref().map_or_else(
                 || "Album".into(),
                 |view| {
                     if view.album.title.is_empty() {
@@ -3148,7 +3198,7 @@ impl App {
     }
 
     fn favorite_selected_album(&mut self) {
-        if let Some(view) = self.album_view.as_ref() {
+        if let Some(view) = self.library.album_view.as_ref() {
             let album = view.album.clone();
             let generation = view.generation;
             self.enqueue(Request::FavoriteAlbum(album), generation);
@@ -3156,7 +3206,11 @@ impl App {
             return;
         }
         if self.tab == ALBUMS
-            && let Some(album) = self.saved_albums.get(self.selected[ALBUMS]).cloned()
+            && let Some(album) = self
+                .library
+                .saved_albums
+                .get(self.selected[ALBUMS])
+                .cloned()
         {
             self.enqueue(Request::FavoriteAlbum(album), 0);
             self.message = Some("Saving album…".into());
@@ -3210,14 +3264,14 @@ impl App {
         self.selected[self.tab] = 0;
         self.last_jump = Some(query.to_lowercase());
         if playlist {
-            self.album_view = None;
-            self.playlist_query = query.into();
-            self.playlist_generation = self.playlist_generation.wrapping_add(1);
-            self.playlists.clear();
+            self.library.album_view = None;
+            self.library.playlist_query = query.into();
+            self.library.playlist_generation = self.library.playlist_generation.wrapping_add(1);
+            self.library.playlists.clear();
             self.list_notice(4, None);
             self.enqueue(
                 Request::SearchPlaylist(query.into()),
-                self.playlist_generation,
+                self.library.playlist_generation,
             );
         } else {
             self.query = query.into();
@@ -3248,17 +3302,18 @@ impl App {
             SEARCH if !self.query.is_empty() => self.search(self.query.clone(), false),
             PLAYLISTS => {
                 self.load_lists();
-                if !self.playlist_query.is_empty() {
-                    self.playlist_generation = self.playlist_generation.wrapping_add(1);
+                if !self.library.playlist_query.is_empty() {
+                    self.library.playlist_generation =
+                        self.library.playlist_generation.wrapping_add(1);
                     self.list_notice(4, None);
                     self.enqueue(
-                        Request::SearchPlaylist(self.playlist_query.clone()),
-                        self.playlist_generation,
+                        Request::SearchPlaylist(self.library.playlist_query.clone()),
+                        self.library.playlist_generation,
                     );
                 }
             }
             ALBUMS => {
-                if let Some(view) = self.album_view.as_mut() {
+                if let Some(view) = self.library.album_view.as_mut() {
                     view.loading = true;
                     view.error = None;
                     let album = view.album.clone();
