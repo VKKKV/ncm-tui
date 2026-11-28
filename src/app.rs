@@ -13,6 +13,7 @@ use ratatui_image::picker::Picker;
 
 use crate::{
     backend::{Backend, Error, PlaybackSnapshot, Reply, Request},
+    clipboard,
     cover::{Art, CoverHub},
     daily::DailyGate,
     input::{Action, Input},
@@ -776,6 +777,8 @@ impl App {
             }
             (KeyCode::Char('?'), KeyModifiers::NONE) => Some(Action::Tab(HELP)),
             (KeyCode::Char('v'), KeyModifiers::NONE) => Some(Action::Info),
+            (KeyCode::Char('y'), KeyModifiers::NONE) => Some(Action::Copy),
+            (KeyCode::Char('y'), KeyModifiers::SHIFT) => Some(Action::CopyDetails),
             (KeyCode::Char('f'), KeyModifiers::NONE) => Some(Action::Like),
             (KeyCode::Char('r'), KeyModifiers::NONE) => Some(Action::Refresh),
             (KeyCode::Char('q'), KeyModifiers::NONE) => Some(Action::Quit),
@@ -2768,6 +2771,8 @@ impl App {
             Action::Album => self.open_selected_album(),
             Action::CurrentAlbum => self.open_current_album(),
             Action::Info => self.toggle_info_overlay(),
+            Action::Copy => self.copy_selected(false),
+            Action::CopyDetails => self.copy_selected(true),
             Action::Favorite => self.favorite_selected_album(),
             Action::Like => self.like_selected(),
             Action::Current => self.jump_current(),
@@ -3255,6 +3260,40 @@ impl App {
             return;
         }
         self.toggle_like();
+    }
+
+    fn copy_selected(&mut self, details: bool) {
+        let track = self
+            .info_overlay
+            .as_ref()
+            .map(|overlay| overlay.track.clone())
+            .or_else(|| {
+                (!self.zen)
+                    .then(|| self.selected_track().cloned())
+                    .flatten()
+            })
+            .or_else(|| self.playing.snapshot.track.clone());
+        let Some(track) = track else {
+            self.message = Some("No track selected".into());
+            return;
+        };
+        let text = if details {
+            track.share_details()
+        } else {
+            track.share_line()
+        };
+        if text.is_empty() {
+            self.message = Some("Track has no metadata to copy".into());
+            return;
+        }
+        let copied = clipboard::copy(&text);
+        let summary = track.share_line();
+        self.message = Some(match copied {
+            Err(error) => format!("Copy failed: {error}"),
+            Ok(()) if summary.is_empty() => "Copied song info".into(),
+            Ok(()) if details => format!("Copied details: {summary}"),
+            Ok(()) => format!("Copied: {summary}"),
+        });
     }
 
     fn favorite_selected_album(&mut self) {

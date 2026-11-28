@@ -75,7 +75,7 @@ fn zen(frame: &mut Frame, area: Rect, view: &View<'_>) {
         "Tab cover"
     };
     let full = format!(
-        "h/l prev·next  j/k vol  H/L ±5s  Space play  {face_hint}  v info  ? help  z/Esc exit"
+        "h/l prev·next  j/k vol  H/L ±5s  Space play  {face_hint}  v info  y copy  ? help  z/Esc exit"
     );
     let medium = format!("h/l prev·next  j/k vol  H/L ±5s  Space play  {face_hint}  z/Esc exit");
     let hints = [

@@ -2,6 +2,7 @@
 
 mod app;
 mod backend;
+mod clipboard;
 mod cover;
 mod daily;
 mod headless;

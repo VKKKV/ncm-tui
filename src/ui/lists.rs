@@ -254,6 +254,7 @@ const KEYMAP: &[&str] = &[
     "MOVE    j/k · gg/G · {n}gg/G · Ctrl-u/d",
     "JUMP    / then n/N · g. playing row",
     "OPEN    Enter · v info · A album · gA playing album · Esc back",
+    "COPY    y song · Y details+link",
     "SEARCH  / jump lyrics/list · 2 songs",
     "PLAY    Space · [ ] · ←/→ · +/− · {n}",
     "ZEN     z (i/a) enter · Tab face · h/l prev/next · j/k vol · H/L seek · z/Esc exit",

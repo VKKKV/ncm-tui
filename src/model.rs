@@ -21,6 +21,34 @@ impl Track {
             &self.original_id
         }
     }
+
+    pub fn share_line(&self) -> String {
+        let title = self.title.trim();
+        let artist = self.artist.trim();
+        match (title.is_empty(), artist.is_empty()) {
+            (false, false) => format!("{title} - {artist}"),
+            (false, true) => title.to_owned(),
+            (true, false) => artist.to_owned(),
+            (true, true) => String::new(),
+        }
+    }
+
+    pub fn share_details(&self) -> String {
+        let mut lines = vec![self.share_line()];
+        if !self.album.trim().is_empty() {
+            lines.push(self.album.trim().to_owned());
+        }
+        let id = if self.id.is_empty() {
+            self.original_id.trim()
+        } else {
+            self.id.trim()
+        };
+        if !id.is_empty() {
+            lines.push(format!("https://music.163.com/#/song?id={id}"));
+        }
+        lines.retain(|line| !line.is_empty());
+        lines.join("\n")
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
