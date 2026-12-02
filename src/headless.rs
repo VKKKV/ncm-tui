@@ -81,7 +81,9 @@ pub(crate) fn run(mut app: App, no_mpris: bool) -> Result<(), String> {
         .set_nonblocking(true)
         .map_err(|error| format!("headless socket: {error}"))?;
     app.resize(120, 36);
-    let mut media = (!no_mpris).then(|| mpris::Service::start(&app)).flatten();
+    let mut media = (!no_mpris)
+        .then(|| mpris::Service::start(&app, false))
+        .flatten();
     eprintln!("ncm-tui headless: {}", path.display());
     let (tx, rx) = mpsc::channel::<(UnixStream, String)>();
     while !app.is_quit() && !stop.load(std::sync::atomic::Ordering::Relaxed) {

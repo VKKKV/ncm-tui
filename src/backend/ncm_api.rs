@@ -236,8 +236,9 @@ impl Backend for NcmApi {
                     json::tracks(&self.api.playlist_tracks(&list.id)?).map(Reply::Tracks)
                 }
             }
-            PlayStandalone(track) => {
-                self.playback.play_standalone(&mut *self.api, track)?;
+            PlayStandalone(track, paused) => {
+                self.playback
+                    .play_standalone(&mut *self.api, track, *paused)?;
                 Ok(Reply::Ack)
             }
             AlbumTracks(album) => self.load_album_tracks(album).map(Reply::Tracks),
@@ -258,13 +259,13 @@ impl Backend for NcmApi {
             Move(from, to) => self.playback.move_item(*from, *to).map(|()| Reply::Ack),
             Pause => self.playback.pause().map(|()| Reply::Ack),
             Resume => self.playback.resume().map(|()| Reply::Ack),
-            Next(count) => self
+            Next(count, paused) => self
                 .playback
-                .next(&mut *self.api, *count)
+                .next(&mut *self.api, *count, *paused)
                 .map(|()| Reply::Ack),
-            Prev(count) => self
+            Prev(count, paused) => self
                 .playback
-                .previous(&mut *self.api, *count)
+                .previous(&mut *self.api, *count, *paused)
                 .map(|()| Reply::Ack),
             Seek(seconds) => self.playback.seek(*seconds).map(|()| Reply::Ack),
             Volume(volume) => self.playback.volume(*volume).map(|()| Reply::Ack),

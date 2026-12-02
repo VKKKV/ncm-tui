@@ -18,8 +18,8 @@ pub enum Request {
     Play(Track),
     Pause,
     Resume,
-    Next(u32),
-    Prev(u32),
+    Next(u32, bool),
+    Prev(u32, bool),
     Seek(f64),
     Volume(u8),
     Add(Track),
@@ -37,7 +37,7 @@ pub enum Request {
     AppendPlaylist(Playlist),
     AppendAlbum(Album),
     PlaylistTracks(Playlist),
-    PlayStandalone(Track),
+    PlayStandalone(Track, bool),
     AlbumTracks(Album),
     FavoriteAlbum(Album),
     Like(String, bool),
@@ -51,12 +51,12 @@ impl Request {
         matches!(
             self,
             Self::Play(_)
-                | Self::PlayStandalone(_)
+                | Self::PlayStandalone(..)
                 | Self::StartDaily(_)
                 | Self::StartPlaylist(_)
                 | Self::StartAlbum(_)
-                | Self::Next(_)
-                | Self::Prev(_)
+                | Self::Next(..)
+                | Self::Prev(..)
                 | Self::RestoreSession(_)
         )
     }

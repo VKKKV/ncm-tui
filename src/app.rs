@@ -510,22 +510,49 @@ impl App {
     }
 
     pub(crate) fn media_snapshot(&self, now: Instant) -> MediaSnapshot {
+        let queue_len = self.playing.queue.len();
+        let index = self.playing.snapshot.queue_index;
+        let shuffled = matches!(self.flow, PlaybackFlow::Shuffle(_));
         MediaSnapshot {
             track: self.playing.snapshot.track.clone(),
             playing: self.playing.snapshot.playing,
             position: self.playing.position(now),
             volume: self.desired_volume.unwrap_or(self.playing.snapshot.volume),
-            queue_len: self.playing.queue.len(),
+            can_go_next: shuffled || index.is_some_and(|index| index + 1 < queue_len),
+            can_go_previous: shuffled || index.is_some_and(|index| index > 0),
             seek_serial: self.playing.seek_serial,
         }
     }
 
     pub(crate) fn media_seek_track(&self) -> Option<&Track> {
-        if self.playing.media_transition || self.jobs.iter().any(|job| changes_media(&job.request))
+        if self.send.is_none()
+            || self.in_flight
+            || self.playing.media_transition
+            || self.jobs.iter().any(|job| changes_media(&job.request))
         {
             return None;
         }
         self.playing.snapshot.track.as_ref()
+    }
+
+    pub(crate) fn media_skip(&mut self, forward: bool, preserve_pause: bool) {
+        let paused = preserve_pause
+            && self
+                .desired_paused
+                .unwrap_or(!self.playing.snapshot.playing);
+        self.progress = None;
+        self.cancel_buffering();
+        if forward && matches!(self.flow, PlaybackFlow::Shuffle(_)) {
+            self.next_shuffle_track(Instant::now(), paused);
+        } else {
+            let request = if forward {
+                Request::Next(1, paused)
+            } else {
+                Request::Prev(1, paused)
+            };
+            self.enqueue(request, 0);
+        }
+        self.desired_paused = paused.then_some(true);
     }
 
     pub fn view(&self, now: Instant) -> View<'_> {
@@ -901,6 +928,7 @@ impl App {
         self.session.ready = false;
         self.session.save_at = None;
         self.desired_paused = None;
+        self.desired_volume = None;
         self.activity_since = None;
         self.spinner_frame = None;
         self.jobs.clear();
@@ -947,6 +975,7 @@ impl App {
         self.activity_since = None;
         self.spinner_frame = None;
         self.desired_paused = None;
+        self.desired_volume = None;
         self.send = None;
         self.jobs.clear();
         self.probed = false;
@@ -1047,7 +1076,7 @@ impl App {
                 | Request::StartDaily(_)
                 | Request::StartPlaylist(_)
                 | Request::StartAlbum(_)
-                | Request::PlayStandalone(_)
+                | Request::PlayStandalone(..)
                 | Request::Add(_)
                 | Request::Clear
                 | Request::AppendPlaylist(_)
@@ -1490,7 +1519,7 @@ impl App {
                 self.set_playlist_source(None);
                 self.refresh_state();
             }
-            (PlayStandalone(_), Ok(Reply::Ack)) => {
+            (PlayStandalone(..), Ok(Reply::Ack)) => {
                 if let PlaybackFlow::Shuffle(session) = &mut self.flow
                     && session.ticket == generation
                 {
@@ -1502,7 +1531,7 @@ impl App {
                 }
                 self.refresh_state();
             }
-            (Next(_) | Prev(_), Ok(Reply::Ack)) => {
+            (Next(..) | Prev(..), Ok(Reply::Ack)) => {
                 self.last_played = None;
                 self.refresh_state();
             }
@@ -1556,12 +1585,12 @@ impl App {
         if matches!(
             request,
             Request::Play(_)
-                | Request::PlayStandalone(_)
+                | Request::PlayStandalone(..)
                 | Request::StartDaily(_)
                 | Request::StartPlaylist(_)
                 | Request::StartAlbum(_)
-                | Request::Next(_)
-                | Request::Prev(_)
+                | Request::Next(..)
+                | Request::Prev(..)
                 | Request::Remove(_)
                 | Request::Clear
         ) {
@@ -1643,7 +1672,7 @@ impl App {
                 }
                 self.message = Some(format!("Liked playlist: {text}"));
             }
-            Request::PlayStandalone(_) => {
+            Request::PlayStandalone(..) => {
                 if matches!(
                     &self.flow,
                     PlaybackFlow::Shuffle(session) if session.ticket == generation
@@ -2535,10 +2564,10 @@ impl App {
             ticket,
         });
         self.message = Some("Liked playlist started in shuffle mode".into());
-        self.next_shuffle_track(now);
+        self.next_shuffle_track(now, false);
     }
 
-    fn next_shuffle_track(&mut self, now: Instant) {
+    fn next_shuffle_track(&mut self, now: Instant, paused: bool) {
         let PlaybackFlow::Shuffle(session) = &mut self.flow else {
             return;
         };
@@ -2552,7 +2581,7 @@ impl App {
         session.seen = false;
         session.grace = Some(now + Duration::from_secs(6));
         let ticket = session.ticket;
-        self.enqueue(Request::PlayStandalone(track), ticket);
+        self.enqueue(Request::PlayStandalone(track, paused), ticket);
     }
 
     fn update_shuffle_session(&mut self, now: Instant) {
@@ -2564,7 +2593,7 @@ impl App {
         let grace = session.grace;
         let Some(track) = self.playing.snapshot.track.clone() else {
             if seen {
-                self.next_shuffle_track(now);
+                self.next_shuffle_track(now, false);
             } else if grace.is_some_and(|until| now >= until) {
                 self.flow = PlaybackFlow::Idle;
             }
@@ -2580,10 +2609,10 @@ impl App {
                 && track.duration > 0.0
                 && self.playing.snapshot.position >= (track.duration - 0.75).max(0.0)
             {
-                self.next_shuffle_track(now);
+                self.next_shuffle_track(now, false);
             }
         } else if seen {
-            self.next_shuffle_track(now);
+            self.next_shuffle_track(now, false);
         } else if grace.is_none_or(|until| now >= until) {
             self.flow = PlaybackFlow::Idle;
         }
@@ -2768,17 +2797,17 @@ impl App {
             Action::Next(_) if matches!(self.flow, PlaybackFlow::Shuffle(_)) => {
                 self.desired_paused = None;
                 self.progress = None;
-                self.next_shuffle_track(Instant::now());
+                self.next_shuffle_track(Instant::now(), false);
             }
             Action::Next(count) => {
                 self.desired_paused = None;
                 self.progress = None;
-                self.enqueue(Request::Next(count.max(1) as u32), 0);
+                self.enqueue(Request::Next(count.max(1) as u32, false), 0);
             }
             Action::Prev(count) => {
                 self.desired_paused = None;
                 self.progress = None;
-                self.enqueue(Request::Prev(count.max(1) as u32), 0);
+                self.enqueue(Request::Prev(count.max(1) as u32, false), 0);
             }
             Action::AdjustVolume(delta) => self.adjust_volume(delta),
             Action::AdjustSeek(delta) => {
@@ -2981,7 +3010,9 @@ impl App {
     fn volume(&mut self, value: i32) {
         let value = value.clamp(0, 100) as u8;
         self.desired_volume = Some(value);
-        self.enqueue(Request::Volume(value), 0);
+        if !self.enqueue(Request::Volume(value), 0) {
+            self.desired_volume = None;
+        }
         self.session.mark_dirty(Instant::now());
     }
 
@@ -3517,9 +3548,9 @@ impl App {
                 self.cancel_buffering();
                 self.progress = None;
                 if matches!(self.flow, PlaybackFlow::Shuffle(_)) {
-                    self.next_shuffle_track(Instant::now());
+                    self.next_shuffle_track(Instant::now(), false);
                 } else {
-                    self.enqueue(Request::Next(count), 0);
+                    self.enqueue(Request::Next(count, false), 0);
                 }
             }
             "prev" => {
@@ -3527,7 +3558,7 @@ impl App {
                 self.desired_paused = None;
                 self.cancel_buffering();
                 self.progress = None;
-                self.enqueue(Request::Prev(count), 0);
+                self.enqueue(Request::Prev(count, false), 0);
             }
             "vol" => {
                 let relative = if let Some(rest) = arg.strip_prefix('+') {

@@ -47,9 +47,14 @@ impl PlaybackSession {
         self.quality = quality;
     }
 
-    fn play_index(&mut self, api: &mut dyn StreamSource, index: usize) -> Result<(), Error> {
+    fn play_index(
+        &mut self,
+        api: &mut dyn StreamSource,
+        index: usize,
+        paused: bool,
+    ) -> Result<(), Error> {
         let track = self.queue[index].clone();
-        let quality = self.load_track(api, &track, 0.0, false)?;
+        let quality = self.load_track(api, &track, 0.0, paused)?;
         self.set_current(Some((index, quality)));
         Ok(())
     }
@@ -113,11 +118,12 @@ impl PlaybackSession {
         api: &mut dyn StreamSource,
         from: usize,
         count: u32,
+        paused: bool,
     ) -> Result<(), Error> {
         let mut remaining = count.max(1);
         let mut failure = None;
         for index in from + 1..self.queue.len() {
-            match self.play_index(api, index) {
+            match self.play_index(api, index, paused) {
                 Ok(()) => {
                     remaining -= 1;
                     failure = None;
@@ -162,7 +168,7 @@ impl PlaybackSession {
         {
             self.set_current(None);
             if !audio.disconnected {
-                self.advance(api, index, 1)?;
+                self.advance(api, index, 1, false)?;
                 if self.index.is_some() {
                     audio = self.player.state()?;
                     if audio.idle {
@@ -202,7 +208,7 @@ impl PlaybackSession {
             return Err(Error::InvalidRequest("This track is unavailable".into()));
         }
         if let Some(index) = self.queue.iter().position(|queued| queued.id == track.id) {
-            self.play_index(api, index)?;
+            self.play_index(api, index, false)?;
         } else {
             let quality = self.load_track(api, track, 0.0, false)?;
             self.queue.push(track.clone());
@@ -215,8 +221,9 @@ impl PlaybackSession {
         &mut self,
         api: &mut dyn StreamSource,
         track: &Track,
+        paused: bool,
     ) -> Result<(), Error> {
-        let quality = self.load_track(api, track, 0.0, false)?;
+        let quality = self.load_track(api, track, 0.0, paused)?;
         let index = self
             .queue
             .iter()
@@ -294,19 +301,29 @@ impl PlaybackSession {
         Ok(())
     }
 
-    pub(super) fn next(&mut self, api: &mut dyn StreamSource, count: u32) -> Result<(), Error> {
+    pub(super) fn next(
+        &mut self,
+        api: &mut dyn StreamSource,
+        count: u32,
+        paused: bool,
+    ) -> Result<(), Error> {
         if let Some(index) = self.index {
-            self.advance(api, index, count)?;
+            self.advance(api, index, count, paused)?;
         }
         Ok(())
     }
 
-    pub(super) fn previous(&mut self, api: &mut dyn StreamSource, count: u32) -> Result<(), Error> {
+    pub(super) fn previous(
+        &mut self,
+        api: &mut dyn StreamSource,
+        count: u32,
+        paused: bool,
+    ) -> Result<(), Error> {
         for _ in 0..count.max(1) {
             let Some(index) = self.index.and_then(|index| index.checked_sub(1)) else {
                 break;
             };
-            self.play_index(api, index)?;
+            self.play_index(api, index, paused)?;
         }
         Ok(())
     }

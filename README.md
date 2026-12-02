@@ -184,16 +184,26 @@ playerctl -l
 playerctl -p ncm_tui play-pause
 ```
 
-GNOME/KDE 的媒体控件可自动识别 MPRIS 播放器。Hyprland 等可把媒体键绑定到
-`playerctl -p ncm_tui play-pause`、`next` 或 `previous`；同时运行多个播放器时，
-指定 `-p ncm_tui` 可固定目标，或使用 `playerctld` 按最近活动选择。裸 `playerctl`
-默认选择第一个可用播放器。
+GNOME/KDE 的媒体控件可自动识别 MPRIS 播放器。Hyprland 默认不处理 MPRIS，
+需要把媒体键显式绑到 playerctl，例如：
+
+```ini
+bindl = , XF86AudioPlay, exec, playerctl -p ncm_tui play-pause
+bindl = , XF86AudioNext, exec, playerctl -p ncm_tui next
+bindl = , XF86AudioPrev, exec, playerctl -p ncm_tui previous
+```
+
+同时运行多个播放器时，`-p ncm_tui` 可固定目标；也可以先启动
+`playerctld daemon`，再用裸 `playerctl` 跟随最近活动的播放器。裸 `playerctl`
+未启动 playerctld 时默认选择第一个可用播放器（常是浏览器）。
 
 MPRIS `Volume` 调整的是 ncm-tui 的播放器音量（`0.0`–`1.0`），系统音量独立；
-`Stop` 沿用暂停行为，保留当前歌曲和播放位置。MPRIS 仅在当前 session bus 上可见：
-没有 session bus 时（例如 NixOS 系统级 daemon），仍可使用 TUI 或 `ctl`。同一 bus 上
-启动多个启用 MPRIS 的 ncm-tui 实例时，后启动的实例接管名称。使用 `--no-mpris`
-可为单个实例关闭注册。
+`Stop` 沿用暂停行为，保留当前歌曲和播放位置。`Position` 约每 0.5 秒刷新一次。
+MPRIS 仅在当前 session bus 上可见：没有 session bus 时（例如 NixOS 系统级
+daemon），仍可使用 TUI 或 `ctl`。同一 bus 上启动多个启用 MPRIS 的 ncm-tui
+实例时，后启动的实例接管名称，先前实例不会自动收回；建议只让一个实例注册，
+其他实例使用 `--no-mpris`。headless 模式不暴露 `Quit`，避免媒体控件误停
+daemon；用 `ctl quit` 或 SIGTERM 停止。`--no-mpris` 可为单个实例关闭注册。
 
 ## 播放与会话
 

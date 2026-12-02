@@ -318,7 +318,7 @@ fn main() -> std::process::ExitCode {
             app.disable_resume();
         }
         let media = (!options.no_mpris)
-            .then(|| mpris::Service::start(&app))
+            .then(|| mpris::Service::start(&app, true))
             .flatten();
         let mut screen = Screen::enter()?;
         let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
