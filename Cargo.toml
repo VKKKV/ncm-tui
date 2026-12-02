@@ -13,6 +13,7 @@ categories = ["command-line-utilities", "multimedia::audio"]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 crossterm = "0.28"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+mpris-server = { version = "0.11", features = ["tokio"] }
 ncm-api-rs = "=0.1.0"
 qrcode = { version = "0.15", default-features = false }
 ratatui = "0.29"
@@ -21,4 +22,4 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 signal-hook = "0.3"
-tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }

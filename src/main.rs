@@ -9,6 +9,7 @@ mod headless;
 mod input;
 mod keymap;
 mod model;
+mod mpris;
 mod session;
 mod ui;
 mod vim_config;
@@ -35,12 +36,13 @@ use crossterm::{
 use ratatui::{Terminal, backend::CrosstermBackend};
 use ratatui_image::picker::{Picker, ProtocolType};
 
-const USAGE: &str = "Usage: ncm-tui [--login] [--import-session <path>] [--headless] [--no-resume]\n\
+const USAGE: &str = "Usage: ncm-tui [--login] [--import-session <path>] [--headless] [--no-resume] [--no-mpris]\n\
        ncm-tui ctl <command>\n\
     --login                  scan a NetEase QR code and save the session cookie.\n\
     --import-session <path>  import a CNMPlayer TOML session or a plain cookie file.\n\
     --headless, --daemon     run without a TUI and listen on the control socket.\n\
     --no-resume              start without restoring the previous queue.\n\
+    --no-mpris               disable desktop media controls (MPRIS).\n\
     ctl <command>            control a running headless instance and print JSON.\n\
     ctl help                 list headless commands.";
 
@@ -50,6 +52,7 @@ struct Args {
     import_session: Option<OsString>,
     headless: bool,
     no_resume: bool,
+    no_mpris: bool,
     ctl: Option<Vec<String>>,
 }
 
@@ -62,6 +65,7 @@ impl Args {
                 Some("--login") => options.login = true,
                 Some("--headless" | "--daemon") => options.headless = true,
                 Some("--no-resume") => options.no_resume = true,
+                Some("--no-mpris") => options.no_mpris = true,
                 Some("ctl") => {
                     let command: Vec<String> =
                         args.map(|arg| arg.to_string_lossy().into_owned()).collect();
@@ -161,15 +165,28 @@ pub(crate) fn shutdown_signal() -> io::Result<Arc<AtomicBool>> {
     Ok(flag)
 }
 
-fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, mut app: App) -> io::Result<()> {
+fn run(
+    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+    mut app: App,
+    mut media: Option<mpris::Service>,
+) -> io::Result<()> {
     let stop = shutdown_signal()?;
     let size = terminal.size()?;
     app.resize(size.width, size.height);
     let mut dirty = true;
     let mut draw_at = Instant::now();
     while !app.quit && !stop.load(Ordering::Relaxed) {
+        if let Some(media) = &media {
+            dirty |= media.drain(&mut app);
+            if app.is_quit() {
+                break;
+            }
+        }
         let now = Instant::now();
         dirty |= app.tick(now);
+        if let Some(media) = &mut media {
+            media.publish(app.media_snapshot(now), now);
+        }
         if dirty || now >= draw_at {
             terminal.draw(|frame| ui::draw(frame, &app.view(now)))?;
             draw_at = now + Duration::from_millis(250);
@@ -278,7 +295,7 @@ fn main() -> std::process::ExitCode {
         if options.no_resume {
             app.disable_resume();
         }
-        return match headless::run(app) {
+        return match headless::run(app, options.no_mpris) {
             Ok(()) => std::process::ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("ncm-tui headless: {error}");
@@ -296,16 +313,19 @@ fn main() -> std::process::ExitCode {
     let config = vim_config::VimConfig::load(home.as_deref(), xdg.as_deref());
     let keymap = keymap::Keymap::new(config, home.as_deref());
     let result = (|| {
-        let mut screen = Screen::enter()?;
-        let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-        let picker = image_picker();
-        screen.clear_images = picker.protocol_type() == ProtocolType::Kitty;
         let mut app = App::with_factory(backend, Some(factory), keymap)?;
         if options.no_resume {
             app.disable_resume();
         }
+        let media = (!options.no_mpris)
+            .then(|| mpris::Service::start(&app))
+            .flatten();
+        let mut screen = Screen::enter()?;
+        let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+        let picker = image_picker();
+        screen.clear_images = picker.protocol_type() == ProtocolType::Kitty;
         app.set_image_picker(picker);
-        run(&mut terminal, app)
+        run(&mut terminal, app, media)
     })();
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,

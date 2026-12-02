@@ -19,6 +19,7 @@ use crate::{
     input::{Action, Input},
     keymap::{Keymap, normalize},
     model::{Album, BackendStatus, Lyric, Playback, Playlist, Track},
+    mpris::MediaSnapshot,
     session::{self, Session},
     ui::{self, FocusedTrack, Row, TrackOverlay, View},
 };
@@ -179,6 +180,9 @@ struct PlaybackState {
     sampled: Instant,
     queue: Vec<Track>,
     playlist_source: Option<Playlist>,
+    media_transition: bool,
+    seek_pending: bool,
+    seek_serial: u64,
 }
 
 impl PlaybackState {
@@ -436,6 +440,9 @@ impl App {
                 sampled: now,
                 queue: Vec::new(),
                 playlist_source: None,
+                media_transition: false,
+                seek_pending: false,
+                seek_serial: 0,
             },
             tab: 0,
             zen: false,
@@ -500,6 +507,25 @@ impl App {
 
     pub fn set_image_picker(&mut self, picker: Picker) {
         self.image_picker = Some(picker);
+    }
+
+    pub(crate) fn media_snapshot(&self, now: Instant) -> MediaSnapshot {
+        MediaSnapshot {
+            track: self.playing.snapshot.track.clone(),
+            playing: self.playing.snapshot.playing,
+            position: self.playing.position(now),
+            volume: self.desired_volume.unwrap_or(self.playing.snapshot.volume),
+            queue_len: self.playing.queue.len(),
+            seek_serial: self.playing.seek_serial,
+        }
+    }
+
+    pub(crate) fn media_seek_track(&self) -> Option<&Track> {
+        if self.playing.media_transition || self.jobs.iter().any(|job| changes_media(&job.request))
+        {
+            return None;
+        }
+        self.playing.snapshot.track.as_ref()
     }
 
     pub fn view(&self, now: Instant) -> View<'_> {
@@ -686,6 +712,7 @@ impl App {
                 }
                 let is_toggle = matches!(work.request, Request::Pause | Request::Resume);
                 let loads_media = work.request.loads_media();
+                let changes_media = changes_media(&work.request);
                 if self
                     .send
                     .as_ref()
@@ -694,6 +721,7 @@ impl App {
                     self.in_flight = true;
                     self.in_flight_poll = is_poll;
                     self.loading_media = loads_media;
+                    self.playing.media_transition |= changes_media;
                     self.in_flight_toggle = is_toggle;
                 } else {
                     self.next_poll = now + POLL;
@@ -878,6 +906,8 @@ impl App {
         self.jobs.clear();
         self.library.lists_opened = false;
         self.playing.snapshot = Playback::default();
+        self.playing.media_transition = false;
+        self.playing.seek_pending = false;
         self.lyrics.clear();
         self.songs.clear();
         self.playing.queue.clear();
@@ -912,6 +942,8 @@ impl App {
         self.in_flight_poll = false;
         self.loading_media = false;
         self.in_flight_toggle = false;
+        self.playing.media_transition = false;
+        self.playing.seek_pending = false;
         self.activity_since = None;
         self.spinner_frame = None;
         self.desired_paused = None;
@@ -1329,11 +1361,16 @@ impl App {
                 self.update_rows();
             }
             (Lyrics(_), Ok(Reply::Lyrics(lyrics))) => self.lyrics = lyrics,
-            (Volume(_), Ok(Reply::Ack)) => {
+            (Volume(volume), Ok(Reply::Ack)) => {
+                self.playing.snapshot.volume = volume;
                 self.finish_volume();
                 self.refresh_state();
             }
-            (Pause | Resume | Seek(_), Ok(Reply::Ack)) => self.refresh_state(),
+            (Seek(_), Ok(Reply::Ack)) => {
+                self.playing.seek_pending = true;
+                self.refresh_state();
+            }
+            (Pause | Resume, Ok(Reply::Ack)) => self.refresh_state(),
             (Play(track), Ok(Reply::Ack)) => {
                 self.cancel_buffering();
                 self.last_played = Some(track);
@@ -1538,6 +1575,7 @@ impl App {
                 self.message = Some(format!("Session resume failed: {text}"));
             }
             Request::State => {
+                self.playing.seek_pending = false;
                 let transient = matches!(
                     &error,
                     Error::Timeout(_)
@@ -1704,6 +1742,7 @@ impl App {
     }
 
     fn update_snapshot(&mut self, snapshot: PlaybackSnapshot, now: Instant) {
+        self.playing.media_transition = false;
         let PlaybackSnapshot {
             playback,
             queue,
@@ -1805,6 +1844,12 @@ impl App {
         }
         let changed_index = self.playing.snapshot.queue_index != playback.queue_index;
         let changed_volume = self.playing.snapshot.volume != playback.volume;
+        if std::mem::take(&mut self.playing.seek_pending)
+            && !changed_track
+            && playback.track.is_some()
+        {
+            self.playing.seek_serial = self.playing.seek_serial.wrapping_add(1);
+        }
         self.playing.snapshot = playback;
         self.playing.sampled = now;
         self.observe_progress(now);
@@ -3564,6 +3609,10 @@ impl Drop for App {
             let _ = worker.join();
         }
     }
+}
+
+fn changes_media(request: &Request) -> bool {
+    request.loads_media() || matches!(request, Request::Clear | Request::Remove(_))
 }
 
 fn shifted(index: usize, delta: i32, len: usize) -> usize {

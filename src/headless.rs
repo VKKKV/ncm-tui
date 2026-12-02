@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::input::Action;
+use crate::mpris;
 
 const MAX_COMMAND: usize = 8192;
 const SETTLE: Duration = Duration::from_millis(1500);
@@ -71,7 +72,7 @@ pub(crate) fn client(command: &str) -> Result<(String, bool), String> {
     Ok((response, ok))
 }
 
-pub(crate) fn run(mut app: App) -> Result<(), String> {
+pub(crate) fn run(mut app: App, no_mpris: bool) -> Result<(), String> {
     let stop = crate::shutdown_signal().map_err(|error| format!("headless signals: {error}"))?;
     let path = socket_path();
     let listener = bind(&path)?;
@@ -80,10 +81,21 @@ pub(crate) fn run(mut app: App) -> Result<(), String> {
         .set_nonblocking(true)
         .map_err(|error| format!("headless socket: {error}"))?;
     app.resize(120, 36);
+    let mut media = (!no_mpris).then(|| mpris::Service::start(&app)).flatten();
     eprintln!("ncm-tui headless: {}", path.display());
     let (tx, rx) = mpsc::channel::<(UnixStream, String)>();
     while !app.is_quit() && !stop.load(std::sync::atomic::Ordering::Relaxed) {
-        app.tick(Instant::now());
+        if let Some(media) = &media {
+            media.drain(&mut app);
+            if app.is_quit() {
+                break;
+            }
+        }
+        let now = Instant::now();
+        app.tick(now);
+        if let Some(media) = &mut media {
+            media.publish(app.media_snapshot(now), now);
+        }
         loop {
             match listener.accept() {
                 Ok((stream, _)) => {

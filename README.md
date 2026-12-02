@@ -13,6 +13,7 @@
 - Kitty/Sixel/iTerm2/半块字符封面，共享 LRU 缓存与队列预取。
 - 队列、播放位置、音量和来源持久化，默认以暂停状态恢复。
 - `y` / `Y` 经 OSC 52 复制歌曲信息到系统剪贴板，SSH 会话同样可用。
+- MPRIS 支持桌面媒体键、媒体控件和 `playerctl`，TUI 与用户会话中的无头模式均可使用。
 - 无头 daemon 与 `ctl` JSON 控制，适合状态栏、脚本和 cron。
 - 读取 Vim/Neovim 普通模式映射作为按键覆盖；不生成项目自己的键位配置。
 
@@ -93,6 +94,7 @@ nix develop             # Rust + cargo + mpv 开发环境
 | `--login`                 | 扫码登录并保存会话     |
 | `--import-session <path>` | 导入 CNMPlayer 会话    |
 | `--no-resume`             | 忽略上次保存的播放队列 |
+| `--no-mpris`              | 关闭 MPRIS 桌面媒体控制 |
 | `--headless` / `--daemon` | 启动无头 daemon        |
 
 ## 键位
@@ -171,6 +173,27 @@ nix develop             # Rust + cargo + mpv 开发环境
 命令行和搜索框支持 `Ctrl-u`、`Ctrl-w`、`Ctrl-a`、`Ctrl-e`、`Ctrl-k`，
 `Up`/`Down` 翻阅本次会话历史，`:` 模式下 `Tab` 补全命令名。`Ctrl+c` 在任何模式
 都直接退出。
+
+## 桌面媒体键（MPRIS）
+
+TUI 与用户会话中的 `--headless` 默认在 session bus 注册
+`org.mpris.MediaPlayer2.ncm_tui`：
+
+```sh
+playerctl -l
+playerctl -p ncm_tui play-pause
+```
+
+GNOME/KDE 的媒体控件可自动识别 MPRIS 播放器。Hyprland 等可把媒体键绑定到
+`playerctl -p ncm_tui play-pause`、`next` 或 `previous`；同时运行多个播放器时，
+指定 `-p ncm_tui` 可固定目标，或使用 `playerctld` 按最近活动选择。裸 `playerctl`
+默认选择第一个可用播放器。
+
+MPRIS `Volume` 调整的是 ncm-tui 的播放器音量（`0.0`–`1.0`），系统音量独立；
+`Stop` 沿用暂停行为，保留当前歌曲和播放位置。MPRIS 仅在当前 session bus 上可见：
+没有 session bus 时（例如 NixOS 系统级 daemon），仍可使用 TUI 或 `ctl`。同一 bus 上
+启动多个启用 MPRIS 的 ncm-tui 实例时，后启动的实例接管名称。使用 `--no-mpris`
+可为单个实例关闭注册。
 
 ## 播放与会话
 
@@ -333,7 +356,7 @@ cargo build --release
 
 - 网易云接口属于非官方接口，可能随时变化；仅用于个人、合法的访问，并使用账号
   权限内的功能。
-- 不实现音频解码/输出、Web UI、Electron 或 MPRIS；播放交给 `mpv`。
+- 音频解码与输出交给 `mpv`；交互入口为 TUI、`ctl` 和 MPRIS。
 - TUI 和 headless 是独立实例；`ctl` 不接管正在运行的 TUI。
 - 开发与手工验证使用隔离的 `XDG_STATE_HOME`、`XDG_RUNTIME_DIR` 和
   `NCM_TUI_SOCKET`，不写真实用户状态目录。
